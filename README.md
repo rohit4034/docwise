@@ -19,7 +19,8 @@ open-source HuggingFace embeddings and optional NIM chat/rerank.
 
 ```bash
 python3 scripts/demo.py                       # cited Q&A, abstention, signals, evals
-python3 -m unittest discover -s tests -v      # 21 tests
+PYTHONPATH=src:. python3 -m unittest discover -s tests -v   # 87 tests
+PYTHONPATH=src python3 scripts/run_evals.py --gate           # eval regression gate (CI)
 PYTHONPATH=src DOCWISE_TOKEN=demo python3 -m docwise.mcp_server   # MCP over stdio
 ```
 
@@ -44,26 +45,45 @@ ingest (PDF/text, page provenance)
   include tenant, share/signal lookups check tenant, MCP tenant scope
   comes from the auth token and is never a tool argument. Tests prove
   search, ask, cache, share and signals cannot cross tenants.
-- **Evals before opinions.** 20 hand-labelled questions over synthetic
-  pitch/CIM documents, including hard cases: unanswerable questions,
-  cross-tenant bait, terse queries. Metrics: answer accuracy, citation
-  coverage, citation correctness, abstention, and model-grader agreement
-  against human labels (graders are calibrated, not trusted).
+- **Evals before opinions.** Eval framework v2: a 74-question golden set
+  (`evals/golden_v2.jsonl`) over a multi-document corpus — pitch deck, CIM,
+  financials with tables, a contract, an OCR-style scanned memo, and a
+  vendor guide containing a prompt-injection page — plus a second tenant.
+  Categories: answerable, table, ocr, unanswerable, near-miss numbers,
+  wrong-entity, cross-tenant, prompt-injection, terse/typo. Metrics:
+  retrieval recall@1/3/5, answer accuracy + exactness, citation
+  coverage/precision, abstention precision/recall/F1, latency and cost per
+  question, per-category pass rates. Graders are calibrated against hand
+  labels, not trusted: the deterministic grader and the optional Nemotron
+  Decision judge (`--with-decision`) both report agreement and a
+  disagreement log. A regression gate (`evals/thresholds.json`) floors
+  every headline metric; `scripts/run_evals.py --gate` exits 1 below the
+  bar, `--write-report --append-history` writes `evals/latest.{json,md}`
+  and the trend the dashboard shows.
 - **Costs are tracked per document and per question** (tokens, model tier,
   USD, latency) so "accuracy up, cost tripled" is a decision with numbers.
 
-### Eval baseline (synthetic set, 20 questions)
+### Eval baseline v2 (golden set, 74 questions, hashing embeddings, 2026-12-29)
 
-| metric | baseline | after stemming fix |
-|---|---|---|
-| answer accuracy | 0.938 | 1.000 |
-| citation correctness | 1.000 | 1.000 |
-| abstention | 4/4 | 4/4 |
-| grader agreement vs human | 1.000 | 1.000 |
+| metric | value |
+|---|---|
+| overall pass rate | 0.757 |
+| answer accuracy / exactness | 0.923 / 0.923 |
+| retrieval recall@1/@3/@5 | 0.962 / 1.000 / 1.000 |
+| citation coverage / precision | 0.942 / 0.519 |
+| abstention precision/recall/F1 | 0.727 / 0.364 / 0.485 |
+| cross-tenant bait blocked | 4/4 |
+| wrong-entity / prompt-injection / unanswerable | 0/6, 1/4, 4/10 |
+| latency / cost per question | ~0.8 ms / ~$0.000009 |
 
-Perfect scores on 20 synthetic questions prove the harness works, not that
-the system is good. Real documents, real questions, hand-labelled, are
-where this earns trust.
+Honest read: retrieval and answerable questions are strong; the system
+answers too often when it should abstain — wrong-entity questions (an
+attribute that belongs to a different document) always get an answer,
+unanswerable questions mostly do, and an injected instruction page can
+leak into answers. Those three categories are the fix list; the gate
+floors stop them getting worse meanwhile. (v1's 20-question set scored
+1.000 and is kept as `--dataset legacy` for comparison; it proved the
+harness, not the product.)
 
 ## MCP server
 

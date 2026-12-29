@@ -1,0 +1,1 @@
+{"ts": 1798547950, "dataset": "golden_v2", "total": 74, "overall_pass_rate": 0.757, "accuracy": 0.923, "citation_precision": 0.519, "abstention_recall": 0.364, "retrieval_recall_at_5": 1.0, "gate_pass": true}

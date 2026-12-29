@@ -99,8 +99,12 @@ class TestPlatform(unittest.TestCase):
         self.assertEqual(self.svc.check_usage(self.user, "questions")["used"], 1)
     def test_audit_and_evals(self):
         self.assertTrue(any(a["action"] == "doc.ingest" for a in self.svc.audit_log("demo")))
-        m = self.svc.eval_dashboard()["metrics"]
-        self.assertEqual(m["accuracy"], 1.0)
+        dash = self.svc.eval_dashboard()
+        m = dash["metrics"]
+        self.assertGreaterEqual(m["accuracy"], 0.85)
+        self.assertIn("categories", dash)
+        self.assertIn("trend", dash)
+        self.assertTrue(dash["summary"]["gate_pass"])
 
 if __name__ == "__main__":
     unittest.main()

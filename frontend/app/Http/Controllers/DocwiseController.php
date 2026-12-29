@@ -439,7 +439,7 @@ class DocwiseController extends Controller
         $res = $this->apiGet($r, '/api/evals');
         if ($this->sessionExpired($r, $res)) return redirect('/login');
         return view('evals', ['sections' => $res['error'] ? [] : $this->sections($res['data'],
-            ['summary', 'evals', 'runs', 'results'], 'Eval runs'),
+            ['summary', 'categories', 'trend', 'gate', 'grader_calibration', 'failures'], 'Eval runs'),
             'error' => $res['error'], 'user' => $this->user($r)]);
     }
 

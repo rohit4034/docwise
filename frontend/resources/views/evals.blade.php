@@ -3,7 +3,7 @@
 @section('content')
 <div class="card">
   <h2>Evals</h2>
-  <p class="meta" style="margin-top:0">Answer quality, measured — retrieval, citations and abstention, run against known questions.</p>
+  <p class="meta" style="margin-top:0">Answer quality, measured — 74-question golden set: retrieval recall, citation precision, abstention, per-category pass rates, regression gate and run trend. Failures are listed, not hidden.</p>
   @if($error ?? null)<p class="meta">Evals unavailable: {{ $error }}</p>@endif
 </div>
 @if(empty($error))

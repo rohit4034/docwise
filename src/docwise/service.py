@@ -584,11 +584,44 @@ class Service:
                 for kind in ("questions", "uploads")}
 
     def eval_dashboard(self):
-        from .evals import run_evals
-        m = run_evals()
-        m.pop("failures", None)
-        return {"metrics": m, "embedding_backend":
-                embeddings.backend_name(),
+        """Latest golden-set run (evals/latest.json when the runner has
+        written one, else a fresh deterministic run), category
+        breakdown, failures, gate status and history trend."""
+        from .evals import load_history, load_latest, run_evals
+        m = load_latest() or run_evals()
+        summary = {k: m.get(k) for k in (
+            "dataset", "total", "answerable", "overall_pass_rate",
+            "accuracy", "answer_exactness", "retrieval_recall_at_1",
+            "retrieval_recall_at_3", "retrieval_recall_at_5",
+            "citation_coverage", "citation_precision",
+            "citation_correctness", "abstention_precision",
+            "abstention_recall", "abstention_f1",
+            "grader_agreement_with_human", "cost_usd_per_question")}
+        summary["latency_ms_mean"] = \
+            m.get("latency_ms_per_question", {}).get("mean")
+        summary["gate_pass"] = m.get("gate", {}).get("pass")
+        return {"summary": summary,
+                "categories": [{"category": k, **v} for k, v in
+                               m.get("categories", {}).items()],
+                "trend": load_history(),
+                "gate": m.get("gate", {}),
+                "grader_calibration": {
+                    "deterministic_agreement":
+                        m.get("grader_calibration", {}).get(
+                            "deterministic", {}).get(
+                                "agreement_with_human"),
+                    "nemotron_decision_status":
+                        m.get("grader_calibration", {}).get(
+                            "nemotron_decision", {}).get("status"),
+                    "nemotron_agreement_with_human":
+                        m.get("grader_calibration", {}).get(
+                            "nemotron_decision", {}).get(
+                                "agreement_with_human")},
+                "failures": [{"category": f["category"], "q": f["q"],
+                              "why": f["why"]}
+                             for f in m.get("failures", [])],
+                "metrics": m,
+                "embedding_backend": embeddings.backend_name(),
                 "nim_available": nim.available(),
                 "decision_available": decision.available(),
                 "decision_model": decision.MODEL,
