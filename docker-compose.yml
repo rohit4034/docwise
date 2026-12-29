@@ -1,0 +1,27 @@
+services:
+  api:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    environment:
+      - DOCWISE_DATA=/data/docwise.json
+      - NVIDIA_API_KEY=${NVIDIA_API_KEY:-}
+    volumes:
+      - docwise-data:/data
+    expose: ["8000"]
+  web:
+    build:
+      context: ./frontend
+    environment:
+      - APP_NAME=Docwise
+      - APP_ENV=production
+      - APP_DEBUG=false
+      - APP_KEY=${APP_KEY}
+      - APP_URL=https://docwise.shiptek.space
+      - DOCWISE_API=http://api:8000
+      - SESSION_DRIVER=file
+      - CACHE_STORE=file
+    ports: ["8080:8080"]
+    depends_on: [api]
+volumes:
+  docwise-data:

@@ -115,6 +115,7 @@ def chunk_document(tenant_id: str, doc_id: str, pages: Sequence[str],
             ).hexdigest()[:16]
             chunks.append(Chunk(cid, tenant_id, doc_id, pno, section, text))
 
+        page = re.sub(r"(?m)^(#{1,6} .+)$", r"\1\n", page)
         for block in re.split(r"\n\s*\n", page):
             block = block.strip()
             if not block:

@@ -88,3 +88,30 @@ Design choices worth defending:
   row, row-level security as a second wall, cache keys tenant-scoped.
 - Viewer intent score is a transparent heuristic (log time + revisits +
   forwards); production tunes weights against actual follow-up outcomes.
+
+## v2 — Laravel frontend + Python backend (29 Dec 2026)
+
+**What:** document Q&A with verified page citations and viewer-engagement
+signals. **For:** founders fundraising, M&A sellers, sales teams,
+consultants. **Problem:** emailed PDFs give no signal and viewers miss
+key numbers; Docwise makes the document answer for itself, drops
+unsupported claims, and ranks viewers by intent.
+
+- `frontend/` — Laravel (Blade) UI: upload, documents, ask, share links,
+  signals dashboard. Calm, responsive, light/dark.
+- `backend/` — Python FastAPI API wrapping the v1 core; tenant from
+  `X-Tenant-Key`, share tokens resolve tenant server-side.
+- `src/docwise/nim.py` — NVIDIA NIM embeddings/rerank/LLM with
+  deterministic fallback on any failure. LLM answers pass the same
+  citation verification as extractive ones; unsupported sentences drop.
+  Live-verified 29 Dec 2026: NIM chat (`qwen/qwen4-35b-a3b`) answer
+  verified against p.1 citation, unanswerable question abstained.
+  NIM embedding models were not entitled/degraded for this account, so
+  hashing embeddings remain the live path until entitlement changes.
+- Persistence: JSON store on a Docker volume (production slot: Postgres
+  + pgvector + RLS).
+- Tests: 27 passing (21 v1 + 6 API), locally and on the server.
+  Evals: 20 questions, accuracy 1.0, citation correctness 1.0,
+  abstention 4/4 (synthetic set — proves harness, not production).
+- Deploy: `docker compose up` (api + web), domain docwise.shiptek.space
+  via Dokploy. Secrets only in server `.env` (chmod 600), never in repo.
