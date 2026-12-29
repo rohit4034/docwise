@@ -7,7 +7,7 @@ RUN pip install --no-cache-dir torch --index-url https://download.pytorch.org/wh
 # Bake the embedding model into the image (~133 MB) so first request
 # is not a download and the container works offline. Override the
 # model with DOCWISE_EMBED_MODEL (then it downloads on first use).
-ENV HF_HOME=/opt/hf-cache DOCWISE_MODEL_CACHE=/opt/hf-cache
+ENV HF_HOME=/opt/hf-cache DOCWISE_MODEL_CACHE=/opt/hf-cache HF_HUB_DISABLE_XET=1
 RUN python -c "from sentence_transformers import SentenceTransformer; SentenceTransformer('BAAI/bge-small-en-v1.5', device='cpu', cache_folder='/opt/hf-cache')"
 COPY src ./src
 COPY backend ./backend

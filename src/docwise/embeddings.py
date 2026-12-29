@@ -77,7 +77,9 @@ def dimension() -> Optional[int]:
     if model is None:
         return None
     try:
-        return int(model.get_sentence_embedding_dimension())
+        fn = getattr(model, "get_embedding_dimension", None) or \
+            model.get_sentence_embedding_dimension
+        return int(fn())
     except Exception:
         return None
 

@@ -120,7 +120,7 @@ unsupported claims, and ranks viewers by intent.
   verified against p.1 citation, unanswerable question abstained.
 - Persistence: JSON store on a Docker volume (production slot: Postgres
   + pgvector + RLS).
-- Tests: 33 passing (21 v1 + 6 API + 6 embeddings).
+- Tests: 38 passing (incl. 6 embeddings tests).
   Evals: 20 questions, accuracy 1.0, citation correctness 1.0,
   abstention 4/4 (synthetic set — proves harness, not production).
 - Deploy: `docker compose up` (api + web), domain docwise.shiptek.space
