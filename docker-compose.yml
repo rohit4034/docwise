@@ -19,6 +19,7 @@ services:
       - DOCWISE_OCR=${DOCWISE_OCR:-auto}
       - NIM_DECISION_MODEL=${NIM_DECISION_MODEL:-nvidia/nemotron-3.5-decision-8b}
       - DOCWISE_DECISION=${DOCWISE_DECISION:-on}
+      - DOCWISE_DECISION_GATE=${DOCWISE_DECISION_GATE:-off}
     volumes:
       - docwise-data:/data
     expose: ["8000"]
@@ -33,6 +34,7 @@ services:
       - APP_URL=https://docwise.shiptek.space
       - DOCWISE_API=http://api:8000
       - SESSION_DRIVER=file
+      - SESSION_SECURE_COOKIE=${SESSION_SECURE_COOKIE:-true}
       - CACHE_STORE=file
     ports: ["8080:8080"]
     depends_on: [api]

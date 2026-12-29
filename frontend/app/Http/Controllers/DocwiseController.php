@@ -112,7 +112,7 @@ class DocwiseController extends Controller
     {
         $r->validate(['email' => 'required|email', 'password' => 'required']);
         try {
-            $res = Http::timeout(15)->post($this->api.'/api/auth/login',
+            $res = $this->authPost($r, '/api/auth/login',
                 ['email' => $r->input('email'), 'password' => $r->input('password')]);
         } catch (\Throwable $e) {
             return back()->with('error', 'Could not reach the Docwise API. Try again.')->withInput();

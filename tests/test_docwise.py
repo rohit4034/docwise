@@ -164,11 +164,12 @@ class TestMCP(unittest.TestCase):
 
 class TestEvalsAndCosts(unittest.TestCase):
     def test_eval_baseline(self):
-        # v2 golden set: harder than v1, scores honestly below 1.0.
+        # v2 golden set after security hardening: saturated synthetic
+        # set, floors locked in thresholds.json.
         metrics = run_evals()
         self.assertGreaterEqual(metrics["total"], 60)
-        self.assertGreaterEqual(metrics["accuracy"], 0.85)
-        self.assertLess(metrics["overall_pass_rate"], 1.0)
+        self.assertGreaterEqual(metrics["accuracy"], 0.95)
+        self.assertGreaterEqual(metrics["overall_pass_rate"], 0.95)
         self.assertEqual(metrics["categories"]["cross_tenant"]["pass_rate"], 1.0)
         self.assertTrue(metrics["gate"]["pass"])
 

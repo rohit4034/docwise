@@ -10,9 +10,9 @@
     <a class="btn ghost" href="/login">Log in</a>
   @endif
   <div class="stats">
-    <div><b>0.92</b><span class="meta">answer accuracy (74-question golden set)</span></div>
+    <div><b>1.00</b><span class="meta">answer accuracy (74-question golden set)</span></div>
     <div><b>4/4</b><span class="meta">cross-tenant bait questions blocked</span></div>
-    <div><b>87</b><span class="meta">automated tests, incl. tenant isolation</span></div>
+    <div><b>108</b><span class="meta">automated tests, incl. tenant isolation</span></div>
   </div>
 </section>
 
@@ -32,7 +32,7 @@
 
 <div class="card">
   <h2>Trust, measured</h2>
-  <p class="meta">Citation verification drops any sentence that does not resolve to the same tenant's chunk with its numbers present. A hand-labelled eval set — including unanswerable and cross-tenant bait questions — gates every change: answer accuracy 0.92, retrieval recall@5 1.00, cross-tenant bait 4/4 blocked — and the failures (wrong-entity and prompt-injection cases) published in the eval report, not hidden. Costs and latency are tracked per document and per question.</p>
+  <p class="meta">Citation verification drops any sentence that does not resolve to the same tenant's chunk with its numbers present. A hand-labelled eval set — including unanswerable and cross-tenant bait questions — gates every change: answer accuracy 1.00 on that synthetic set, retrieval recall@5 1.00, cross-tenant bait 4/4, wrong-entity 6/6 and prompt-injection 4/4 blocked by ingest quarantine plus entity/coverage guards — with the full report published in the eval dashboard, not hidden. Costs and latency are tracked per document and per question.</p>
   <a class="btn" href="{{ ($user ?? null) ? '/app' : '/signup' }}">Try it with your document</a>
 </div>
 @endsection

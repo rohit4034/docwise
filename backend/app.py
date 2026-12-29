@@ -17,7 +17,22 @@ from pydantic import BaseModel
 from docwise import auth
 from docwise.service import Service
 
-app = FastAPI(title="Docwise API", version="4.0")
+# No interactive docs/OpenAPI in production: the API surface is not
+# public documentation, and schema disclosure aids attackers.
+app = FastAPI(title="Docwise API", version="4.0", docs_url=None,
+              redoc_url=None, openapi_url=None)
+
+
+@app.middleware("http")
+async def security_headers(request, call_next):
+    response = await call_next(request)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["Content-Security-Policy"] = \
+        "default-src 'none'; frame-ancestors 'none'"
+    return response
 svc = Service(os.environ.get("DOCWISE_DATA", "/data/docwise.json"))
 
 
@@ -157,11 +172,14 @@ def reset_password(body: ResetIn):
 
 
 @app.post("/api/auth/login")
-def login(body: LoginIn):
+def login(body: LoginIn, request: Request):
     try:
-        result = svc.authenticate(body.email, body.password)
+        result = svc.authenticate(body.email, body.password,
+                                  client_ip=client_ip(request))
     except PermissionError as e:
-        raise HTTPException(403, str(e))
+        if str(e).startswith("email_not_verified"):
+            raise HTTPException(403, str(e))
+        raise HTTPException(429, str(e))
     if not result:
         raise HTTPException(401, "invalid email or password")
     return result
@@ -183,7 +201,7 @@ def me(authorization: str = Header(default="")):
 def list_users(authorization: str = Header(default="")):
     user = current_user(authorization)
     require(user, "users.manage")
-    return svc.list_users()
+    return svc.list_users(actor=user)
 
 
 @app.post("/api/users")
@@ -241,6 +259,12 @@ def docs(authorization: str = Header(default=""), x_api_key: str = Header(defaul
 def ingest(body: IngestIn, authorization: str = Header(default="")):
     user = current_user(authorization)
     require(user, "docs.upload")
+    if len(body.title) > 300 or len(body.text) > 2_000_000:
+        raise HTTPException(413, "title or text too large")
+    try:
+        svc.check_usage(user, "uploads")
+    except PermissionError as e:
+        raise HTTPException(429, str(e))
     try:
         return svc.ingest(user.get("tenant", "demo"), body.title,
                           text=body.text, owner_id=user["id"])
@@ -258,7 +282,13 @@ async def upload(file: UploadFile, room_id: str = "",
         svc.check_usage(user, "uploads")
     except PermissionError as e:
         raise HTTPException(429, str(e))
-    data = await file.read()
+    max_bytes = int(os.environ.get("DOCWISE_MAX_UPLOAD_BYTES",
+                                   str(25 * 1024 * 1024)))
+    if file.size is not None and file.size > max_bytes:
+        raise HTTPException(413, "file too large")
+    data = await file.read(max_bytes + 1)
+    if len(data) > max_bytes:
+        raise HTTPException(413, "file too large")
     try:
         return svc.ingest_async(user.get("tenant", "demo"), file.filename,
                                 data=data, filename=file.filename,
@@ -286,6 +316,8 @@ def ask(body: AskIn, authorization: str = Header(default=""), x_api_key: str = H
         svc.check_usage(user, "questions")
     except PermissionError as e:
         raise HTTPException(429, str(e))
+    if len(body.question or "") > 2000:
+        raise HTTPException(413, "question too long")
     tenant = user.get("tenant", "demo")
     if body.doc_id:
         doc = visible_doc(user, body.doc_id)
@@ -335,25 +367,33 @@ def shared(token: str):
         raise HTTPException(404, str(e))
 
 
+class PageViewIn(BaseModel):
+    viewer: str = "viewer"
+    page: int = 1
+    seconds: float = 0
+
+
 @app.post("/api/shared/{token}/page-view")
-def shared_page_view(token: str, body: dict):
+def shared_page_view(token: str, body: PageViewIn):
     try:
         s = svc._valid_share(token)
     except KeyError as e:
         raise HTTPException(404, str(e))
     svc.record_page_view(s["tenant_id"], s["doc_id"],
-                         body.get("viewer", "viewer"),
-                         body.get("page", 1), body.get("seconds", 0))
+                         body.viewer[:200], body.page, body.seconds)
     svc._save()
     return {"ok": True}
 
 
 @app.post("/api/shared/{token}/ask")
 def ask_shared(token: str, body: AskIn):
+    if len(body.question or "") > 2000:
+        raise HTTPException(413, "question too long")
     try:
         return svc.ask_shared(token, body.question, body.viewer)
     except PermissionError as e:
-        raise HTTPException(403, str(e))
+        raise HTTPException(
+            429 if "too many" in str(e) else 403, str(e))
     except KeyError as e:
         raise HTTPException(404, str(e))
 

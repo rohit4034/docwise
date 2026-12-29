@@ -21,13 +21,38 @@ from .core import extract_pdf_pages, split_pages
 
 SUPPORTED = (".pdf", ".txt", ".md", ".csv", ".xlsx", ".docx", ".pptx")
 ROWS_PER_PAGE = 50
+# Decompression / parser DoS caps. Uploads are untrusted: a small
+# DOCX/XLSX/PPTX zip must not expand to gigabytes of XML, and a CSV
+# must not become a million indexed pages.
+MAX_ZIP_MEMBERS = 2000
+MAX_ZIP_UNCOMPRESSED = 100 * 1024 * 1024
+MAX_XML_BYTES = 32 * 1024 * 1024
+MAX_PAGES = 2000
+MAX_ROWS = 200_000
+
+
+def _safe_zip(data: bytes) -> zipfile.ZipFile:
+    zf = zipfile.ZipFile(io.BytesIO(data))
+    infos = zf.infolist()
+    if len(infos) > MAX_ZIP_MEMBERS:
+        raise ValueError("file has too many internal parts")
+    if sum(i.file_size for i in infos) > MAX_ZIP_UNCOMPRESSED:
+        raise ValueError("file expands too large when decompressed")
+    return zf
+
+
+def _read_xml(zf: zipfile.ZipFile, name: str) -> bytes:
+    info = zf.getinfo(name)
+    if info.file_size > MAX_XML_BYTES:
+        raise ValueError("file internal part too large")
+    return zf.read(name)
 
 
 def _xml_texts(zf: zipfile.ZipFile, names, tag_suffix: str) -> List[str]:
     pages = []
     for name in names:
         try:
-            root = ET.fromstring(zf.read(name))
+            root = ET.fromstring(_read_xml(zf, name))
         except Exception:
             continue
         texts = [el.text for el in root.iter()
@@ -39,6 +64,8 @@ def _xml_texts(zf: zipfile.ZipFile, names, tag_suffix: str) -> List[str]:
 def extract_csv(data: bytes) -> List[str]:
     text = data.decode("utf-8", "replace")
     rows = list(csv.reader(io.StringIO(text)))
+    if len(rows) > MAX_ROWS:
+        raise ValueError("spreadsheet has too many rows")
     if not rows:
         return []
     header, body = rows[0], rows[1:] or rows
@@ -75,17 +102,17 @@ def extract_xlsx(data: bytes) -> List[str]:
     except ImportError:
         pass
     # stdlib fallback: shared strings + first sheet cells in order
-    zf = zipfile.ZipFile(io.BytesIO(data))
+    zf = _safe_zip(data)
     shared = []
     if "xl/sharedStrings.xml" in zf.namelist():
-        root = ET.fromstring(zf.read("xl/sharedStrings.xml"))
+        root = ET.fromstring(_read_xml(zf, "xl/sharedStrings.xml"))
         for si in root:
             shared.append("".join(t.text or "" for t in si.iter()
                                   if t.tag.endswith("}t")))
     pages = []
     for name in sorted(n for n in zf.namelist()
                        if re.match(r"xl/worksheets/sheet\d+\.xml$", n)):
-        root = ET.fromstring(zf.read(name))
+        root = ET.fromstring(_read_xml(zf, name))
         rows = []
         for row in root.iter():
             if not row.tag.endswith("}row"):
@@ -104,9 +131,9 @@ def extract_xlsx(data: bytes) -> List[str]:
 
 
 def extract_docx(data: bytes) -> List[str]:
-    zf = zipfile.ZipFile(io.BytesIO(data))
+    zf = _safe_zip(data)
     # explicit page breaks first; else chunk paragraphs into pages
-    root = ET.fromstring(zf.read("word/document.xml"))
+    root = ET.fromstring(_read_xml(zf, "word/document.xml"))
     pages, current = [], []
     for para in root.iter():
         if not para.tag.endswith("}p"):
@@ -128,7 +155,7 @@ def extract_docx(data: bytes) -> List[str]:
 
 
 def extract_pptx(data: bytes) -> List[str]:
-    zf = zipfile.ZipFile(io.BytesIO(data))
+    zf = _safe_zip(data)
     slides = sorted(
         (n for n in zf.namelist()
          if re.match(r"ppt/slides/slide\d+\.xml$", n)),
@@ -167,6 +194,13 @@ def ocr_pdf_pages(data: bytes) -> List[str]:
 
 
 def extract(filename: str, data: bytes) -> Tuple[List[str], str]:
+    pages, source = _extract(filename, data)
+    if len(pages) > MAX_PAGES:
+        raise ValueError(f"document has too many pages (>{MAX_PAGES})")
+    return pages, source
+
+
+def _extract(filename: str, data: bytes) -> Tuple[List[str], str]:
     """Return (pages, source_type). Raises ValueError with clear reason."""
     name = (filename or "").lower()
     if name.endswith(".pdf"):

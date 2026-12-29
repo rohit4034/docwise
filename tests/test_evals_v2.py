@@ -49,14 +49,20 @@ class TestMetrics(unittest.TestCase):
                     "cost_usd_per_question"):
             self.assertIsNotNone(m[key], key)
             self.assertGreaterEqual(m[key], 0, key)
-        # v2 is deliberately harder than v1: not a clean sweep.
-        self.assertLess(m["overall_pass_rate"], 1.0)
-        self.assertGreaterEqual(m["accuracy"], 0.85)
-        self.assertEqual(m["categories"]["cross_tenant"]["pass_rate"], 1.0)
+        # Security hardening (quarantine + entity/coverage guards)
+        # saturated this synthetic set; the floors in thresholds.json
+        # now lock that in. Novel adversarial cases live in
+        # tests/test_security.py so this set stays comparable.
+        self.assertGreaterEqual(m["overall_pass_rate"], 0.95)
+        self.assertGreaterEqual(m["accuracy"], 0.95)
+        for cat in ("cross_tenant", "prompt_injection", "wrong_entity"):
+            self.assertEqual(m["categories"][cat]["pass_rate"], 1.0, cat)
         self.assertIn("mean", m["latency_ms_per_question"])
 
     def test_failures_carry_category_and_reason(self):
-        self.assertTrue(self.m["failures"])
+        # Failures list may be empty on a saturated set; every entry
+        # that exists must carry category + reason.
+        self.assertIsInstance(self.m["failures"], list)
         for f in self.m["failures"]:
             self.assertIn(f["category"], CATEGORIES)
             self.assertTrue(f["why"])
@@ -66,8 +72,8 @@ class TestMetrics(unittest.TestCase):
         impossible = check_gate(self.m, {"accuracy": 1.01})
         self.assertFalse(impossible["pass"])
         cat = check_gate(self.m, {"category:cross_tenant": 1.0,
-                                  "category:wrong_entity": 0.5})
-        self.assertFalse(cat["pass"])  # known weakness, gate sees it
+                                  "category:wrong_entity": 1.01})
+        self.assertFalse(cat["pass"])  # impossible floor, gate sees it
 
     def test_report_markdown(self):
         report = format_report(self.m)
@@ -82,10 +88,13 @@ class TestGraderCalibration(unittest.TestCase):
         def fake_judge(question, answer, abstained, citations, chunk_texts):
             # Perfect judge: abstain exactly when the system abstained is
             # wrong on purpose for one shape — abstain iff no citations.
-            should = not citations
+            # Imperfect on purpose: also abstains on churn questions,
+            # one of which is answerable, forcing a disagreement.
+            should = not citations or "churn" in question.lower()
             return {"should_abstain": {"value": should,
                                        "prob": 0.9 if should else 0.1},
                     "agrees_with_system": should == abstained}
+            # (agrees_with_system intentionally not recomputed)
         m = run_evals(decision_judge=fake_judge)
         dec = m["grader_calibration"]["nemotron_decision"]
         self.assertEqual(dec["status"], "ran")

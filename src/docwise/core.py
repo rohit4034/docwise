@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import hashlib
 import math
+import secrets
 import re
 import time
 import zlib
@@ -25,7 +26,8 @@ from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Sequence, Tuple
 
 TOKEN_RE = re.compile(r"[a-z0-9][a-z0-9\-']*")
-NUMBER_RE = re.compile(r"\$?\d[\d,]*\.?\d*\s*(?:%|m|k|bn|x)?", re.I)
+NUMBER_RE = re.compile(
+    r"\$?\d[\d,]*(?:\.\d+)?\s*(?:%|bn|m|k|x)?(?![a-z])", re.I)
 PAGE_MARKER_RE = re.compile(r"^---\s*PAGE\s+(\d+)\s*---\s*$", re.M)
 STOP = set("the a an and or of to in for on with is are was were be by at as it its this that from".split())
 
@@ -91,6 +93,7 @@ class Chunk:
     text: str
     vector: List[float] = field(default_factory=list)
     term_freq: Counter = field(default_factory=Counter)
+    quarantined: int = 0  # injection-like sentences stripped at ingest
 
 
 def chunk_document(tenant_id: str, doc_id: str, pages: Sequence[str],
@@ -211,6 +214,7 @@ class Document:
     summary: str = ""
     suggested_questions: list = field(default_factory=list)
     created_at: float = 0.0
+    quarantined_sentences: int = 0
 
 
 class Store:
@@ -247,6 +251,18 @@ class Store:
             pages = split_pages(text)
         else:
             raise ValueError("ingest needs text or pdf_bytes")
+        # Prompt-injection quarantine: instruction-like sentences are
+        # stripped before chunking/embedding, so they are never
+        # indexed, retrieved, quoted or sent to an LLM. Document
+        # content is data, never instructions (docwise.security).
+        from .security import quarantine_pages
+        pages, quarantined = quarantine_pages(pages)
+        # Keep emptied pages as placeholders: page numbers are citation
+        # provenance and must not shift.
+        if not any(p.strip() for p in pages):
+            raise ValueError(
+                "no indexable text (document was empty or consisted "
+                "only of instruction-like content, which is quarantined)")
         doc_id = hashlib.sha256(f"{tenant_id}|{title}".encode()).hexdigest()[:12]
         chunks = chunk_document(tenant_id, doc_id, pages)
         texts = [c.section + " " + c.text for c in chunks]
@@ -260,7 +276,8 @@ class Store:
         self.chunks[tenant_id].extend(chunks)
         doc = Document(doc_id, tenant_id, title, len(pages), len(chunks), owner_id,
                        room_id=room_id, source_type=source_type,
-                       created_at=time.time())
+                       created_at=time.time(),
+                       quarantined_sentences=quarantined)
         self.docs[tenant_id][doc_id] = doc
         self.costs.record("ingest", tenant_id, doc_id,
                           sum(approx_tokens(c.text) for c in chunks), "embed",
@@ -323,7 +340,9 @@ class Store:
               allow_ask: bool = True) -> str:
         if doc_id not in self.docs.get(tenant_id, {}):
             raise KeyError("document not found for tenant")
-        token = hashlib.sha256(f"{tenant_id}|{doc_id}|{time.time()}".encode()).hexdigest()[:24]
+        # Unpredictable: a share token is a bearer credential. The old
+        # sha256(tenant|doc|time) form was guessable from public ids.
+        token = secrets.token_urlsafe(32)
         self.shares[token] = {"tenant_id": tenant_id, "doc_id": doc_id,
                               "revoked": False, "viewer_email": viewer_email,
                               "expires_at": expires_at,

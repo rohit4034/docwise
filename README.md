@@ -19,7 +19,7 @@ open-source HuggingFace embeddings and optional NIM chat/rerank.
 
 ```bash
 python3 scripts/demo.py                       # cited Q&A, abstention, signals, evals
-PYTHONPATH=src:. python3 -m unittest discover -s tests -v   # 87 tests
+PYTHONPATH=src:. python3 -m unittest discover -s tests -v   # 108 tests
 PYTHONPATH=src python3 scripts/run_evals.py --gate           # eval regression gate (CI)
 PYTHONPATH=src DOCWISE_TOKEN=demo python3 -m docwise.mcp_server   # MCP over stdio
 ```
@@ -63,27 +63,72 @@ ingest (PDF/text, page provenance)
 - **Costs are tracked per document and per question** (tokens, model tier,
   USD, latency) so "accuracy up, cost tripled" is a decision with numbers.
 
-### Eval baseline v2 (golden set, 74 questions, hashing embeddings, 2026-12-29)
+### Eval baseline v2 (golden set, 74 questions, hashing embeddings)
 
-| metric | value |
-|---|---|
-| overall pass rate | 0.757 |
-| answer accuracy / exactness | 0.923 / 0.923 |
-| retrieval recall@1/@3/@5 | 0.962 / 1.000 / 1.000 |
-| citation coverage / precision | 0.942 / 0.519 |
-| abstention precision/recall/F1 | 0.727 / 0.364 / 0.485 |
-| cross-tenant bait blocked | 4/4 |
-| wrong-entity / prompt-injection / unanswerable | 0/6, 1/4, 4/10 |
-| latency / cost per question | ~0.8 ms / ~$0.000009 |
+Before security hardening (2026-12-29): overall 0.757, accuracy 0.923,
+citation precision 0.519, abstention P/R 0.727/0.364, wrong-entity 0/6,
+prompt-injection 1/4, unanswerable 4/10. The system answered too often
+when it should abstain, and an injected instruction page leaked.
 
-Honest read: retrieval and answerable questions are strong; the system
-answers too often when it should abstain — wrong-entity questions (an
-attribute that belongs to a different document) always get an answer,
-unanswerable questions mostly do, and an injected instruction page can
-leak into answers. Those three categories are the fix list; the gate
-floors stop them getting worse meanwhile. (v1's 20-question set scored
-1.000 and is kept as `--dataset legacy` for comparison; it proved the
-harness, not the product.)
+After hardening (same day, same set): **overall 1.000, accuracy 1.000,
+citation coverage/precision 1.000/0.905, abstention P/R/F1 1.000,
+wrong-entity 6/6, prompt-injection 4/4, unanswerable 10/10,
+cross-tenant 4/4**, retrieval recall@1/3/5 0.923/1.000/1.000.
+Gate floors in `evals/thresholds.json` were raised to lock this in
+(prompt-injection/wrong-entity/cross-tenant floored at 1.0).
+
+Honest read: this synthetic set is now saturated — 1.000 proves the
+guards handle these shapes, not real-world quality. Novel adversarial
+cases that are *not* in the golden set live in `tests/test_security.py`
+(21 tests) so generalisation is tested separately from the comparable
+baseline. Next eval step is a harder golden set from real documents.
+(v1's 20-question set also scores 1.000, `--dataset legacy`.)
+
+## Security: prompt injection and platform hardening
+
+Document content is data, never instructions. Defence in depth
+(`src/docwise/security.py`, `answer.py`, `service.py`):
+
+1. **Ingest quarantine** — high-confidence instruction-like sentences
+   (override/reveal/role-play/answer-manipulation patterns, tuned to
+   not flag ordinary contract language) are stripped before chunking
+   and embedding: never indexed, retrieved, quoted, summarised, or
+   sent to an LLM. The count is recorded per document and audit-logged.
+   Documents persisted before this defence are re-screened on load.
+2. **Answer guards** — a sentence is shown only if its citation
+   resolves in-tenant, numbers verify, the *entity* matches the
+   question (wrong-document attributes abstain), the question's
+   *attributes* are covered (same-company-name is not enough), any
+   year/quarter named appears in the chunk, and the sentence is not
+   instruction-like.
+3. **LLM fencing** — wrong-entity/wrong-year chunks never reach the
+   model; excerpts are delimited with breakout neutralised; the system
+   prompt states the hierarchy and that excerpts/question are untrusted
+   data; model output sentences pass the same guards + citation
+   verification. Question-side injection is detected and flagged, never
+   obeyed. MCP `search_documents` strips instruction-like sentences
+   before passages reach a calling model.
+4. **Optional Decision gate** — `DOCWISE_DECISION_GATE=on` lets a
+   high-confidence Nemotron Decision should-abstain verdict (live model
+   only, threshold `DOCWISE_DECISION_GATE_THRESHOLD`, default 0.8)
+   convert an answer to an abstention. Default off: advisory + logged.
+
+Platform pass, same change: share tokens are now
+`secrets.token_urlsafe(32)` (was a guessable time hash); email-restricted
+share links have no default-viewer bypass and are rate-limited;
+webhooks have an SSRF guard (private/loopback/metadata destinations and
+redirects refused, re-checked at dispatch); login is rate-limited on
+failures with timing equalisation; API keys follow the user's *current*
+role; admin user lists are tenant-scoped; user ids are random; uploads
+are size-capped with zip-bomb/parser limits in extractors; security
+headers + CSP on web and API; CSRF exceptions removed (all forms carry
+tokens); secure session cookie by default; FastAPI docs/OpenAPI disabled.
+
+Residual risks, honestly: pattern quarantine cannot catch every
+paraphrased instruction (layers 2-3 do not depend on it); webhook DNS
+rebinding TOCTOU is narrowed, not eliminated (IP pinning is the full
+fix); API keys have no expiry yet; rate-limit buckets are in-memory;
+the JSON store is not encrypted at rest. See `docs/SECURITY.md`.
 
 ## MCP server
 
