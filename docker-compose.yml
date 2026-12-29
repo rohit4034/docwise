@@ -9,7 +9,7 @@ services:
       - DOCWISE_SUPERADMIN_PASSWORD=${DOCWISE_SUPERADMIN_PASSWORD}
       - NVIDIA_API_KEY=${NVIDIA_API_KEY:-}
       - RESEND_API_KEY=${RESEND_API_KEY:-}
-      - RESEND_FROM_EMAIL=${RESEND_FROM_EMAIL:-}
+      - RESEND_FROM_EMAIL=${RESEND_FROM_EMAIL:-Docwise <noreply@shiptek.space>}
       - DOCWISE_APP_URL=${DOCWISE_APP_URL:-https://docwise.shiptek.space}
       # v4: empty (default) = JSON store above, live behaviour unchanged.
       # Set only during the deliberate Postgres cutover — see
