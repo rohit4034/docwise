@@ -40,15 +40,17 @@ def verify_citation(store: Store, tenant_id: str, chunk_id: str,
 
 
 def ask(store: Store, tenant_id: str, question: str,
-        doc_id: Optional[str] = None, max_sentences: int = 3) -> dict:
+        doc_id: Optional[str] = None, max_sentences: int = 3,
+        allowed_doc_ids=None) -> dict:
     t0 = time.time()
-    cache_key = f"{tenant_id}|{doc_id or '*'}|{question.strip().lower()}"
+    cache_key = f"{tenant_id}|{doc_id or '*'}|{sorted(allowed_doc_ids) if allowed_doc_ids is not None else '*'}|{question.strip().lower()}"
     if cache_key in store.cache:
         hit = dict(store.cache[cache_key])
         hit["cached"] = True
         return hit
 
-    hits = store.search(tenant_id, question, top_k=5, doc_id=doc_id)
+    hits = store.search(tenant_id, question, top_k=5, doc_id=doc_id,
+                        allowed_doc_ids=allowed_doc_ids)
     result = {"question": question, "abstained": True, "answer": None,
               "citations": [], "cached": False}
     if hits and hits[0][1] >= ABSTAIN_THRESHOLD:

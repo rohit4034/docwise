@@ -8,9 +8,10 @@ Design notes (trial deliverable):
   keyed by tenant, cache keys include tenant, and every public method
   takes tenant_id explicitly. There is no code path that searches across
   tenants.
-- Embeddings here are hashing vectors (stdlib only, deterministic) so the
-  exercise runs anywhere. In production this slot is a real embedding
-  model + pgvector; the retrieval interface does not change.
+- Embeddings default to hashing vectors (stdlib only, deterministic) so
+  the exercise runs anywhere. The service layer injects open-source
+  HuggingFace embeddings (docwise.embeddings) as the primary path;
+  hashing remains the fallback. Retrieval interface is unchanged.
 """
 from __future__ import annotations
 
@@ -145,7 +146,7 @@ DIM = 256
 
 def embed(text: str) -> List[float]:
     """Deterministic hashing embedding over unigrams+bigrams, L2-normalised.
-    Production slot: hosted embedding model; interface identical."""
+    Fallback when the HF embedding model is unavailable; no semantics."""
     vec = [0.0] * DIM
     toks = tokens(text)
     feats = toks + [f"{a} {b}" for a, b in zip(toks, toks[1:])]
@@ -157,6 +158,8 @@ def embed(text: str) -> List[float]:
 
 
 def cosine(a: Sequence[float], b: Sequence[float]) -> float:
+    if len(a) != len(b):  # mixed embedding backends: no vector signal
+        return 0.0
     return sum(x * y for x, y in zip(a, b))
 
 
@@ -200,13 +203,20 @@ class Document:
     title: str
     pages: int
     chunks: int
+    owner_id: str = ""
+    status: str = "ready"  # uploading|indexing|ready|failed
+    error: str = ""
 
 
 class Store:
     """Tenant-keyed in-memory store. Production slot: Postgres + pgvector
     with tenant_id on every row and row-level security as a second wall."""
 
-    def __init__(self) -> None:
+    def __init__(self, embed_passages=None, embed_query=None) -> None:
+        # Injectable embedding backend: embed_passages(texts)->vectors,
+        # embed_query(text)->vector. Defaults to hashing vectors.
+        self._embed_passages = embed_passages
+        self._embed_query = embed_query
         self.docs: Dict[str, Dict[str, Document]] = defaultdict(dict)
         self.chunks: Dict[str, List[Chunk]] = defaultdict(list)
         self.cache: Dict[str, dict] = {}
@@ -216,7 +226,7 @@ class Store:
 
     # -- ingest
     def ingest(self, tenant_id: str, title: str, text: Optional[str] = None,
-               pdf_bytes: Optional[bytes] = None) -> Document:
+               pdf_bytes: Optional[bytes] = None, owner_id: str = "") -> Document:
         t0 = time.time()
         if pdf_bytes is not None:
             pages = extract_pdf_pages(pdf_bytes)
@@ -228,13 +238,16 @@ class Store:
             raise ValueError("ingest needs text or pdf_bytes")
         doc_id = hashlib.sha256(f"{tenant_id}|{title}".encode()).hexdigest()[:12]
         chunks = chunk_document(tenant_id, doc_id, pages)
-        for c in chunks:
-            c.vector = embed(c.section + " " + c.text)
+        texts = [c.section + " " + c.text for c in chunks]
+        vecs = (self._embed_passages(texts) if self._embed_passages
+                else [embed(t) for t in texts])
+        for c, v in zip(chunks, vecs):
+            c.vector = v
             c.term_freq = Counter(tokens(c.text))
         # re-ingest replaces, never duplicates
         self.chunks[tenant_id] = [c for c in self.chunks[tenant_id] if c.doc_id != doc_id]
         self.chunks[tenant_id].extend(chunks)
-        doc = Document(doc_id, tenant_id, title, len(pages), len(chunks))
+        doc = Document(doc_id, tenant_id, title, len(pages), len(chunks), owner_id)
         self.docs[tenant_id][doc_id] = doc
         self.costs.record("ingest", tenant_id, doc_id,
                           sum(approx_tokens(c.text) for c in chunks), "embed",
@@ -243,12 +256,15 @@ class Store:
 
     # -- retrieval: hybrid vector + BM25, then rerank stub
     def search(self, tenant_id: str, query: str, top_k: int = 5,
-               doc_id: Optional[str] = None) -> List[Tuple[Chunk, float]]:
+               doc_id: Optional[str] = None,
+               allowed_doc_ids=None) -> List[Tuple[Chunk, float]]:
         pool = [c for c in self.chunks.get(tenant_id, [])
-                if doc_id is None or c.doc_id == doc_id]
+                if (doc_id is None or c.doc_id == doc_id)
+                and (allowed_doc_ids is None or c.doc_id in allowed_doc_ids)]
         if not pool:
             return []
-        qvec, qtoks = embed(query), tokens(query)
+        qvec = self._embed_query(query) if self._embed_query else embed(query)
+        qtoks = tokens(query)
         n = len(pool)
         df = Counter()
         for c in pool:

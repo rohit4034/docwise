@@ -1,0 +1,33 @@
+@extends('layout')
+@section('content')
+<section class="hero">
+  <h1>Documents that answer for themselves.</h1>
+  <p>Upload a deck, report or data room. Viewers ask questions and get answers with verified page citations — unsupported claims are dropped, never invented. You see who is actually engaged.</p>
+  <a class="btn" href="{{ ($user ?? null) ? '/app' : '/login' }}">{{ ($user ?? null) ? 'Open your documents' : 'Log in to upload' }}</a>
+  <div class="stats">
+    <div><b>1.00</b><span class="meta">citation correctness (eval set)</span></div>
+    <div><b>4/4</b><span class="meta">unanswerable questions abstained</span></div>
+    <div><b>38</b><span class="meta">automated tests, incl. tenant isolation</span></div>
+  </div>
+</section>
+
+<h2 class="serif">How it works</h2>
+<div class="grid3">
+  <div class="step"><div class="n">1</div><h3>Upload</h3><p class="meta">PDF, TXT or MD. Pages keep their provenance; chunks never cross a page, so citations are page-accurate by construction.</p></div>
+  <div class="step"><div class="n">2</div><h3>Share &amp; ask</h3><p class="meta">Send a share link. Viewers ask in plain language; every answer sentence must resolve to a real page or it is dropped.</p></div>
+  <div class="step"><div class="n">3</div><h3>See intent</h3><p class="meta">Views, time, revisits and forwards rank who is serious — follow up with the engaged, not everyone.</p></div>
+</div>
+
+<h2 class="serif">Who it's for</h2>
+<div class="grid3">
+  <div class="step"><h3>Founders fundraising</h3><p class="meta">Your deck answers investor questions at 2 AM, with the exact page behind every number.</p></div>
+  <div class="step"><h3>M&amp;A &amp; data rooms</h3><p class="meta">Buyers interrogate the CIM themselves; tenant isolation keeps every room sealed.</p></div>
+  <div class="step"><h3>Sales &amp; consultants</h3><p class="meta">Stop flying blind after sending the proposal. Know who read it, asked, and came back.</p></div>
+</div>
+
+<div class="card">
+  <h2>Trust, measured</h2>
+  <p class="meta">Citation verification drops any sentence that does not resolve to the same tenant's chunk with its numbers present. A hand-labelled eval set — including unanswerable and cross-tenant bait questions — gates every change: accuracy 1.00, citation coverage 1.00, abstention 4/4 on the current set. Costs and latency are tracked per document and per question.</p>
+  <a class="btn" href="{{ ($user ?? null) ? '/app' : '/login' }}">Try it with your document</a>
+</div>
+@endsection

@@ -1,3 +1,6 @@
 fastapi>=0.110
 uvicorn[standard]>=0.29
 python-multipart>=0.0.9
+# Open-source embeddings (CPU). torch itself is installed from the
+# PyTorch CPU index in backend/Dockerfile to avoid CUDA wheels.
+sentence-transformers>=3.0

@@ -5,6 +5,8 @@ services:
       dockerfile: backend/Dockerfile
     environment:
       - DOCWISE_DATA=/data/docwise.json
+      - DOCWISE_SUPERADMIN_EMAIL=${DOCWISE_SUPERADMIN_EMAIL:-rohitkhatri404@gmail.com}
+      - DOCWISE_SUPERADMIN_PASSWORD=${DOCWISE_SUPERADMIN_PASSWORD}
       - NVIDIA_API_KEY=${NVIDIA_API_KEY:-}
     volumes:
       - docwise-data:/data

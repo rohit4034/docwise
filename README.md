@@ -6,8 +6,9 @@ only from those documents with page citations, and see which viewers are
 actually engaged. Built as trial preparation; sample documents are
 synthetic.
 
-Stdlib-only Python (3.9+). No API keys, no network. Production slots are
-marked in code where a real model/service replaces a stub.
+Core is stdlib-only Python (3.9+) and runs with no API keys and no
+network (hashing-embedding fallback). The v2 service layer adds
+open-source HuggingFace embeddings and optional NIM chat/rerank.
 
 ## Run it
 
@@ -22,7 +23,8 @@ PYTHONPATH=src DOCWISE_TOKEN=demo python3 -m docwise.mcp_server   # MCP over std
 ```
 ingest (PDF/text, page provenance)
   -> chunk by structure (headings = sections, never cross a page)
-  -> embed (hashing vectors; prod: embedding model + pgvector)
+  -> embed (HF bge-small-en-v1.5 via sentence-transformers, CPU;
+     hashing fallback; prod: + pgvector)
   -> hybrid retrieval (vector cosine + BM25) -> rerank stub (prod: cross-encoder)
   -> extractive cited answer -> citation verification -> abstain if unsupported
 ```
@@ -76,8 +78,13 @@ Design choices worth defending:
 
 ## Trade-offs and what breaks at scale
 
-- Hashing embeddings have no semantics ("revenue" ≠ "sales"); production
-  needs a real embedding model, and the eval set is how you prove the swap.
+- Hashing embeddings have no semantics ("revenue" ≠ "sales"); they are
+  now only the fallback. Primary embeddings are open-source
+  `BAAI/bge-small-en-v1.5` (33M params, 384 dims, ~133 MB, MIT) via
+  sentence-transformers on CPU, lazy-loaded and cached, baked into the
+  backend Docker image. `DOCWISE_EMBED_MODEL` overrides the model;
+  `DOCWISE_EMBEDDINGS=hashing` forces the fallback. Chunks persisted
+  under an old backend are re-embedded on load.
 - Extractive answers cannot synthesise across pages; generative answers
   can, and then citation verification matters even more (claim-level).
 - Minimal PDF extraction fails on scanned/image PDFs — loudly, by design;
@@ -101,17 +108,33 @@ unsupported claims, and ranks viewers by intent.
   signals dashboard. Calm, responsive, light/dark.
 - `backend/` — Python FastAPI API wrapping the v1 core; tenant from
   `X-Tenant-Key`, share tokens resolve tenant server-side.
-- `src/docwise/nim.py` — NVIDIA NIM embeddings/rerank/LLM with
-  deterministic fallback on any failure. LLM answers pass the same
-  citation verification as extractive ones; unsupported sentences drop.
+- `src/docwise/embeddings.py` — open-source HuggingFace embeddings
+  (`BAAI/bge-small-en-v1.5`, sentence-transformers, CPU, lazy load,
+  text cache, hashing fallback). NIM embedding models were not
+  entitled/degraded for this account, so embeddings moved open-source;
+  no key, no per-call cost, works offline once the model is cached.
+- `src/docwise/nim.py` — NVIDIA NIM rerank/LLM with deterministic
+  fallback on any failure. LLM answers pass the same citation
+  verification as extractive ones; unsupported sentences drop.
   Live-verified 29 Dec 2026: NIM chat (`qwen/qwen4-35b-a3b`) answer
   verified against p.1 citation, unanswerable question abstained.
-  NIM embedding models were not entitled/degraded for this account, so
-  hashing embeddings remain the live path until entitlement changes.
 - Persistence: JSON store on a Docker volume (production slot: Postgres
   + pgvector + RLS).
-- Tests: 27 passing (21 v1 + 6 API), locally and on the server.
+- Tests: 33 passing (21 v1 + 6 API + 6 embeddings).
   Evals: 20 questions, accuracy 1.0, citation correctness 1.0,
   abstention 4/4 (synthetic set — proves harness, not production).
 - Deploy: `docker compose up` (api + web), domain docwise.shiptek.space
   via Dokploy. Secrets only in server `.env` (chmod 600), never in repo.
+
+## v3: landing, RBAC, delete, indexing status
+
+- Public landing at `/`; app behind login at `/app`; share links `/s/{token}` stay public for viewers.
+- Roles: `viewer` (read/ask shared), `user` (upload/ask/delete own),
+  `admin` (manage users + all docs), `super_admin` (everything, role
+  assignment). Backend enforces tenant + owner + role on every endpoint;
+  passwords PBKDF2-hashed, session tokens stored hashed with expiry.
+- Super user seeded from `DOCWISE_SUPERADMIN_EMAIL` /
+  `DOCWISE_SUPERADMIN_PASSWORD` env (Dokploy env in production).
+- Delete removes document, chunks, share links and viewer signals.
+- Uploads index asynchronously: status `indexing -> ready|failed`,
+  UI polls with an animated loader; upload errors surface in the UI.
