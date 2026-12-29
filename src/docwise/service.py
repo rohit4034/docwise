@@ -16,7 +16,7 @@ import time
 from collections import Counter
 from typing import Optional
 
-from . import auth, embeddings, extractors, nim, platform as plat
+from . import auth, embeddings, extractors, mailer, nim, platform as plat
 from .answer import ask as extractive_ask, verify_citation
 from .core import Chunk, Document, Store, approx_tokens, cosine, embed, tokens
 
@@ -577,7 +577,11 @@ class Service:
             raise ValueError("user already exists")
         u = self._create_user(email, password, role, tenant)
         self._save()
-        return auth.public_user(u)
+        out = auth.public_user(u)
+        # Welcome email via Resend; failure never breaks creation.
+        out["welcome_email"] = mailer.send_account_created(
+            u["email"], role)
+        return out
 
     def authenticate(self, email, password):
         u = self._user_by_email(email)
