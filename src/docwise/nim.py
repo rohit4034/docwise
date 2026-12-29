@@ -13,7 +13,7 @@ import urllib.request
 from typing import List, Optional, Sequence
 
 BASE = os.environ.get("NIM_BASE_URL", "https://integrate.api.nvidia.com/v1")
-EMBED_MODEL = os.environ.get("NIM_EMBED_MODEL", "nvidia/llama-3.2-nv-embedqa-1b-v1")
+EMBED_MODEL = os.environ.get("NIM_EMBED_MODEL", "nvidia/nemotron-3.5-embed-1b")
 CHAT_MODEL = os.environ.get("NIM_CHAT_MODEL", "qwen/qwen4-35b-a3b")
 RERANK_MODEL = os.environ.get("NIM_RERANK_MODEL", "nvidia/nv-rerankqa-mistral-4b-v3")
 TIMEOUT = float(os.environ.get("NIM_TIMEOUT", "20"))
