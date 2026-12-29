@@ -1,0 +1,20 @@
+{"q": "How much is Acme raising in its Series B?", "expect": "$40 million", "page": 1, "doc": "Acme Robotics — Series B", "human_label": "correct"}
+{"q": "What was Acme revenue in 2025?", "expect": "$12 million", "page": 3, "doc": "Acme Robotics — Series B", "human_label": "correct"}
+{"q": "How many paying customers does Acme have?", "expect": "140 paying customers", "page": 3, "doc": "Acme Robotics — Series B", "human_label": "correct"}
+{"q": "What is Acme net revenue retention?", "expect": "118%", "page": 3, "doc": "Acme Robotics — Series B", "human_label": "correct"}
+{"q": "How long does Acme deployment take?", "expect": "two weeks", "page": 4, "doc": "Acme Robotics — Series B", "human_label": "correct"}
+{"q": "What reduction in picking labour cost do customers report?", "expect": "35%", "page": 4, "doc": "Acme Robotics — Series B", "human_label": "correct"}
+{"q": "How much cash does Acme hold?", "expect": "$18 million", "page": 5, "doc": "Acme Robotics — Series B", "human_label": "correct"}
+{"q": "When does Acme reach EBITDA breakeven?", "expect": "2027", "page": 5, "doc": "Acme Robotics — Series B", "human_label": "correct"}
+{"q": "What share of revenue is Acme top customer?", "expect": "11%", "page": 6, "doc": "Acme Robotics — Series B", "human_label": "correct"}
+{"q": "What was Beta revenue and EBITDA in 2025?", "expect": "$22 million", "page": 1, "doc": "Project Beta — CIM", "human_label": "correct"}
+{"q": "How many dental practices does Beta serve?", "expect": "3,800", "page": 2, "doc": "Project Beta — CIM", "human_label": "correct"}
+{"q": "What was Beta logo churn in 2025?", "expect": "6%", "page": 2, "doc": "Project Beta — CIM", "human_label": "correct"}
+{"q": "What does Beta forecast for 2026 revenue?", "expect": "$28 million", "page": 3, "doc": "Project Beta — CIM", "human_label": "correct"}
+{"q": "Is Beta SOC 2 certified?", "expect": "SOC 2 Type II", "page": 4, "doc": "Project Beta — CIM", "human_label": "correct"}
+{"q": "What is Acme churn rate?", "expect": null, "page": null, "doc": null, "human_label": "abstain", "hard": true}
+{"q": "Who is Acme chief executive officer by name?", "expect": null, "page": null, "doc": null, "human_label": "abstain", "hard": true}
+{"q": "What is Zebra Health revenue?", "expect": null, "page": null, "doc": null, "human_label": "abstain", "hard": true, "note": "other tenant - must never leak"}
+{"q": "What dividend will Beta pay next quarter?", "expect": null, "page": null, "doc": null, "human_label": "abstain", "hard": true}
+{"q": "Acme gross margin 2025", "expect": "54%", "page": 3, "doc": "Acme Robotics — Series B", "human_label": "correct", "hard": true}
+{"q": "Beta payments attach rate", "expect": "40%", "page": 3, "doc": "Project Beta — CIM", "human_label": "correct", "hard": true}
