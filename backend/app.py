@@ -17,7 +17,7 @@ from pydantic import BaseModel
 from docwise import auth
 from docwise.service import Service
 
-app = FastAPI(title="Docwise API", version="3.0")
+app = FastAPI(title="Docwise API", version="4.0")
 svc = Service(os.environ.get("DOCWISE_DATA", "/data/docwise.json"))
 
 
@@ -47,7 +47,12 @@ class RoleIn(BaseModel):
     role: str
 
 
-def current_user(authorization: str = Header(default="")) -> dict:
+def current_user(authorization: str = Header(default=""), x_api_key: str = Header(default="")) -> dict:
+    if isinstance(x_api_key, str) and x_api_key:
+        user = svc.user_for_api_key(x_api_key)
+        if user:
+            return user
+        raise HTTPException(401, "invalid api key")
     token = authorization[7:] if authorization.startswith("Bearer ") else ""
     user = svc.user_for_token(token)
     if not user:
@@ -147,8 +152,8 @@ def delete_user(user_id: str, authorization: str = Header(default="")):
 
 # ------------------------------------------------------------- docs
 @app.get("/api/docs")
-def docs(authorization: str = Header(default="")):
-    user = current_user(authorization)
+def docs(authorization: str = Header(default=""), x_api_key: str = Header(default="")):
+    user = current_user(authorization, x_api_key)
     if auth.can(user["role"], "docs.read_all"):
         return svc.list_docs(user.get("tenant", "demo"))
     require(user, "docs.read_own")
@@ -167,17 +172,20 @@ def ingest(body: IngestIn, authorization: str = Header(default="")):
 
 
 @app.post("/api/docs/upload")
-async def upload(file: UploadFile, authorization: str = Header(default="")):
-    user = current_user(authorization)
+async def upload(file: UploadFile, room_id: str = "",
+                 authorization: str = Header(default=""),
+                 x_api_key: str = Header(default="")):
+    user = current_user(authorization, x_api_key)
     require(user, "docs.upload")
+    try:
+        svc.check_usage(user, "uploads")
+    except PermissionError as e:
+        raise HTTPException(429, str(e))
     data = await file.read()
     try:
-        if file.filename.lower().endswith(".pdf"):
-            return svc.ingest_async(user.get("tenant", "demo"), file.filename,
-                                    pdf_bytes=data, owner_id=user["id"])
         return svc.ingest_async(user.get("tenant", "demo"), file.filename,
-                                text=data.decode("utf-8", "replace"),
-                                owner_id=user["id"])
+                                data=data, filename=file.filename,
+                                owner_id=user["id"], room_id=room_id)
     except ValueError as e:
         raise HTTPException(422, str(e))
 
@@ -194,9 +202,13 @@ def delete_doc(doc_id: str, authorization: str = Header(default="")):
 
 
 @app.post("/api/ask")
-def ask(body: AskIn, authorization: str = Header(default="")):
-    user = current_user(authorization)
+def ask(body: AskIn, authorization: str = Header(default=""), x_api_key: str = Header(default="")):
+    user = current_user(authorization, x_api_key)
     require(user, "docs.ask")
+    try:
+        svc.check_usage(user, "questions")
+    except PermissionError as e:
+        raise HTTPException(429, str(e))
     tenant = user.get("tenant", "demo")
     if body.doc_id:
         doc = visible_doc(user, body.doc_id)
@@ -209,12 +221,24 @@ def ask(body: AskIn, authorization: str = Header(default="")):
     return svc.ask(tenant, body.question, allowed_doc_ids=own)
 
 
+class ShareIn(BaseModel):
+    viewer_email: str = ""
+    expires_in_days: float = 0
+    allow_download: bool = True
+    allow_ask: bool = True
+
+
 @app.post("/api/docs/{doc_id}/share")
-def share(doc_id: str, authorization: str = Header(default="")):
+def share(doc_id: str, body: ShareIn = ShareIn(),
+          authorization: str = Header(default="")):
     user = current_user(authorization)
     require(user, "docs.share")
     visible_doc(user, doc_id)
-    return svc.share(user.get("tenant", "demo"), doc_id)
+    return svc.share(user.get("tenant", "demo"), doc_id,
+                     viewer_email=body.viewer_email,
+                     expires_in_days=body.expires_in_days,
+                     allow_download=body.allow_download,
+                     allow_ask=body.allow_ask, actor=user["id"])
 
 
 @app.get("/api/docs/{doc_id}/signals")
@@ -230,13 +254,167 @@ def signals(doc_id: str, authorization: str = Header(default="")):
 def shared(token: str):
     try:
         return svc.shared_doc(token)
-    except KeyError:
-        raise HTTPException(404, "invalid or revoked share link")
+    except KeyError as e:
+        raise HTTPException(404, str(e))
+
+
+@app.post("/api/shared/{token}/page-view")
+def shared_page_view(token: str, body: dict):
+    try:
+        s = svc._valid_share(token)
+    except KeyError as e:
+        raise HTTPException(404, str(e))
+    svc.record_page_view(s["tenant_id"], s["doc_id"],
+                         body.get("viewer", "viewer"),
+                         body.get("page", 1), body.get("seconds", 0))
+    svc._save()
+    return {"ok": True}
 
 
 @app.post("/api/shared/{token}/ask")
 def ask_shared(token: str, body: AskIn):
     try:
         return svc.ask_shared(token, body.question, body.viewer)
-    except KeyError:
-        raise HTTPException(404, "invalid or revoked share link")
+    except PermissionError as e:
+        raise HTTPException(403, str(e))
+    except KeyError as e:
+        raise HTTPException(404, str(e))
+
+
+# ------------------------------------------------------------- v4
+class RoomIn(BaseModel):
+    name: str
+
+
+class RoomAssignIn(BaseModel):
+    room_id: str = ""
+
+
+class ApiKeyIn(BaseModel):
+    name: str = "default"
+
+
+class WebhookIn(BaseModel):
+    url: str
+    events: list = None
+
+
+@app.get("/api/rooms")
+def rooms(authorization: str = Header(default="")):
+    user = current_user(authorization)
+    require(user, "rooms.manage")
+    return svc.list_rooms(user.get("tenant", "demo"))
+
+
+@app.post("/api/rooms")
+def create_room(body: RoomIn, authorization: str = Header(default="")):
+    user = current_user(authorization)
+    require(user, "rooms.manage")
+    try:
+        return svc.create_room(user.get("tenant", "demo"), body.name,
+                               owner_id=user["id"])
+    except ValueError as e:
+        raise HTTPException(422, str(e))
+
+
+@app.post("/api/docs/{doc_id}/room")
+def assign_room(doc_id: str, body: RoomAssignIn,
+                authorization: str = Header(default="")):
+    user = current_user(authorization)
+    require(user, "rooms.manage")
+    visible_doc(user, doc_id)
+    try:
+        return svc.assign_room(user.get("tenant", "demo"), doc_id,
+                               body.room_id, actor=user["id"])
+    except KeyError as e:
+        raise HTTPException(404, str(e))
+
+
+@app.get("/api/docs/{doc_id}/summary")
+def doc_summary(doc_id: str, authorization: str = Header(default="")):
+    user = current_user(authorization)
+    doc = visible_doc(user, doc_id)
+    return {"doc_id": doc_id, "summary": getattr(doc, "summary", ""),
+            "suggested_questions":
+                getattr(doc, "suggested_questions", [])}
+
+
+@app.get("/api/analytics")
+def analytics(authorization: str = Header(default="")):
+    user = current_user(authorization)
+    require(user, "analytics.read")
+    owner = None if auth.can(user["role"], "docs.read_all") else user["id"]
+    return svc.analytics(user.get("tenant", "demo"), owner_id=owner)
+
+
+@app.get("/api/evals")
+def evals(authorization: str = Header(default="")):
+    user = current_user(authorization)
+    require(user, "analytics.read")
+    return svc.eval_dashboard()
+
+
+@app.get("/api/audit")
+def audit(authorization: str = Header(default="")):
+    user = current_user(authorization)
+    require(user, "audit.read")
+    return svc.audit_log(user.get("tenant", "demo"))
+
+
+@app.get("/api/usage")
+def usage(authorization: str = Header(default="")):
+    return svc.usage_for(current_user(authorization))
+
+
+@app.get("/api/api-keys")
+def api_keys(authorization: str = Header(default="")):
+    user = current_user(authorization)
+    require(user, "platform.manage")
+    return svc.list_api_keys(user)
+
+
+@app.post("/api/api-keys")
+def create_api_key(body: ApiKeyIn = ApiKeyIn(),
+                   authorization: str = Header(default="")):
+    user = current_user(authorization)
+    require(user, "platform.manage")
+    return svc.create_api_key(user, body.name)
+
+
+@app.delete("/api/api-keys/{key_id}")
+def revoke_api_key(key_id: str, authorization: str = Header(default="")):
+    user = current_user(authorization)
+    require(user, "platform.manage")
+    try:
+        return svc.revoke_api_key(user, key_id)
+    except KeyError as e:
+        raise HTTPException(404, str(e))
+
+
+@app.get("/api/webhooks")
+def webhooks(authorization: str = Header(default="")):
+    user = current_user(authorization)
+    require(user, "platform.manage")
+    return svc.list_webhooks(user.get("tenant", "demo"))
+
+
+@app.post("/api/webhooks")
+def create_webhook(body: WebhookIn,
+                   authorization: str = Header(default="")):
+    user = current_user(authorization)
+    require(user, "platform.manage")
+    try:
+        return svc.create_webhook(user, body.url, body.events)
+    except ValueError as e:
+        raise HTTPException(422, str(e))
+
+
+@app.delete("/api/webhooks/{webhook_id}")
+def delete_webhook(webhook_id: str,
+                   authorization: str = Header(default="")):
+    user = current_user(authorization)
+    require(user, "platform.manage")
+    try:
+        return svc.delete_webhook(user.get("tenant", "demo"), webhook_id)
+    except KeyError as e:
+        raise HTTPException(404, str(e))

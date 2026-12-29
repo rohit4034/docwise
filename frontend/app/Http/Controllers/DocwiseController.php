@@ -24,6 +24,79 @@ class DocwiseController extends Controller
         return $this->token($r) ? null : redirect('/login');
     }
 
+    /** GET an API path; returns ['status'=>int,'data'=>mixed,'error'=>?string]. */
+    private function apiGet(Request $r, string $path): array
+    {
+        try {
+            $res = $this->http($r)->get($this->api.$path);
+        } catch (\Throwable) {
+            return ['status' => 0, 'data' => null, 'error' => 'Could not reach the Docwise API.'];
+        }
+        if ($res->failed()) {
+            return ['status' => $res->status(), 'data' => null,
+                    'error' => $res->json('detail') ?? ('API returned '.$res->status())];
+        }
+        return ['status' => $res->status(), 'data' => $res->json(), 'error' => null];
+    }
+
+    /** Unwrap a list payload that may be bare or nested under a wrapper key. */
+    private function asList(mixed $data, array $keys = []): array
+    {
+        if (!is_array($data)) return [];
+        if (array_is_list($data)) return $data;
+        foreach (array_merge($keys, ['data', 'items', 'results']) as $k) {
+            if (isset($data[$k]) && is_array($data[$k])) return array_values($data[$k]);
+        }
+        return [];
+    }
+
+    private function sessionExpired(Request $r, array $res): bool
+    {
+        if (($res['status'] ?? 0) !== 401) return false;
+        $r->session()->forget(['token', 'user']);
+        return true;
+    }
+
+    /**
+     * Normalise an arbitrary API payload into renderable sections:
+     * each ['title'=>string,'kind'=>'scalar|kv|table|list','value'=>mixed,'rows'=>array].
+     * $order lists preferred keys first; any extra keys follow.
+     */
+    private function sections(mixed $data, array $order = [], string $fallbackTitle = 'Results'): array
+    {
+        if (is_array($data) && array_is_list($data)) {
+            return [['title' => $fallbackTitle, 'kind' => $this->rowsKind($data),
+                     'value' => null, 'rows' => $data]];
+        }
+        if (!is_array($data)) {
+            return $data === null ? [] : [['title' => $fallbackTitle, 'kind' => 'scalar',
+                                           'value' => $data, 'rows' => []]];
+        }
+        $keys = array_merge(array_intersect($order, array_keys($data)),
+                            array_diff(array_keys($data), $order));
+        $out = [];
+        foreach ($keys as $k) {
+            $v = $data[$k];
+            $title = ucwords(str_replace(['_', '-'], ' ', (string) $k));
+            if (is_array($v) && array_is_list($v)) {
+                $out[] = ['title' => $title, 'kind' => $this->rowsKind($v), 'value' => null, 'rows' => $v];
+            } elseif (is_array($v)) {
+                $out[] = ['title' => $title, 'kind' => 'kv', 'value' => $v, 'rows' => []];
+            } else {
+                $out[] = ['title' => $title, 'kind' => 'scalar', 'value' => $v, 'rows' => []];
+            }
+        }
+        return $out;
+    }
+
+    private function rowsKind(array $rows): string
+    {
+        foreach ($rows as $row) {
+            if (is_array($row)) return 'table';
+        }
+        return 'list';
+    }
+
     public function landing(Request $r)
     {
         return view('landing', ['user' => $this->user($r)]);
@@ -67,8 +140,13 @@ class DocwiseController extends Controller
             $res = $this->http($r)->get($this->api.'/api/docs');
             if ($res->status() === 401) { $r->session()->forget(['token','user']); return redirect('/login'); }
             if ($res->failed()) $error = $res->json('detail') ?? 'Could not load documents.';
-            else $docs = $res->json() ?? [];
+            else $docs = $this->asList($res->json(), ['docs', 'documents']);
         } catch (\Throwable) { $error = 'Could not reach the Docwise API.'; }
+
+        $roomsRes = $this->apiGet($r, '/api/rooms');
+        if ($this->sessionExpired($r, $roomsRes)) return redirect('/login');
+        $rooms = $this->asList($roomsRes['data'], ['rooms']);
+
         $signals = [];
         if ($this->can($r, 'docs.share')) {
             foreach ($docs as $d) {
@@ -79,9 +157,9 @@ class DocwiseController extends Controller
                 } catch (\Throwable) { $signals[$d['doc_id']] = []; }
             }
         }
-        return view('home', ['docs' => $docs, 'signals' => $signals, 'error' => $error,
-            'user' => $this->user($r), 'answer' => session('answer'),
-            'share' => session('share')]);
+        return view('home', ['docs' => $docs, 'rooms' => $rooms, 'signals' => $signals,
+            'error' => $error, 'user' => $this->user($r), 'answer' => session('answer'),
+            'share' => session('share'), 'summary' => session('summary')]);
     }
 
     public function docsJson(Request $r)
@@ -95,6 +173,34 @@ class DocwiseController extends Controller
         }
     }
 
+    public function createRoom(Request $r)
+    {
+        if ($g = $this->guard($r)) return $g;
+        $r->validate(['name' => 'required|string|max:120']);
+        try {
+            $res = $this->http($r)->post($this->api.'/api/rooms',
+                ['name' => trim($r->input('name'))]);
+        } catch (\Throwable) {
+            return redirect('/app')->with('error', 'Could not reach the Docwise API.');
+        }
+        if ($res->failed()) return redirect('/app')->with('error', $res->json('detail') ?? 'Could not create the room.');
+        return redirect('/app')->with('success', 'Room “'.trim($r->input('name')).'” created.');
+    }
+
+    public function moveDocToRoom(Request $r, string $doc)
+    {
+        if ($g = $this->guard($r)) return $g;
+        $roomId = $r->input('room_id');
+        try {
+            $res = $this->http($r)->post($this->api.'/api/docs/'.$doc.'/room',
+                ['room_id' => ($roomId === '' || $roomId === null) ? null : $roomId]);
+        } catch (\Throwable) {
+            return redirect('/app')->with('error', 'Could not reach the Docwise API.');
+        }
+        if ($res->failed()) return redirect('/app')->with('error', $res->json('detail') ?? 'Could not move the document.');
+        return redirect('/app')->with('success', 'Document moved.');
+    }
+
     public function upload(Request $r)
     {
         if ($g = $this->guard($r)) return $g;
@@ -102,13 +208,15 @@ class DocwiseController extends Controller
         $r->validate(['file' => 'required|file|max:20480']);
         $f = $r->file('file');
         $ext = strtolower($f->getClientOriginalExtension());
-        if (!in_array($ext, ['pdf', 'txt', 'md'])) {
-            return redirect('/app')->with('error', 'Only PDF, TXT or MD files are supported.');
+        if (!in_array($ext, ['pdf', 'txt', 'md', 'csv', 'xlsx', 'pptx', 'docx'])) {
+            return redirect('/app')->with('error', 'Only PDF, TXT, MD, CSV, XLSX, PPTX or DOCX files are supported.');
         }
+        $fields = [];
+        if ($r->filled('room_id')) $fields['room_id'] = $r->input('room_id');
         try {
             $res = Http::timeout(120)->withToken($this->token($r))
                 ->attach('file', file_get_contents($f->getRealPath()), $f->getClientOriginalName())
-                ->post($this->api.'/api/docs/upload');
+                ->post($this->api.'/api/docs/upload', $fields);
         } catch (\Throwable $e) {
             return redirect('/app')->with('error', 'Upload failed: could not reach the Docwise API. The document was not indexed.');
         }
@@ -134,10 +242,38 @@ class DocwiseController extends Controller
         }
     }
 
+    public function docSummary(Request $r, string $doc)
+    {
+        if ($g = $this->guard($r)) return $g;
+        $res = $this->apiGet($r, '/api/docs/'.$doc.'/summary');
+        if ($this->sessionExpired($r, $res)) return redirect('/login');
+        if ($res['error']) return redirect('/app')->with('error', $res['error']);
+        $data = is_array($res['data']) ? $res['data'] : [];
+        return redirect('/app')->with('summary', [
+            'doc_id' => $doc,
+            'summary' => $data['summary'] ?? null,
+            'suggested_questions' => $data['suggested_questions'] ?? [],
+        ]);
+    }
+
     public function share(Request $r, string $doc)
     {
         if ($g = $this->guard($r)) return $g;
-        $res = $this->http($r)->post($this->api.'/api/docs/'.$doc.'/share');
+        $r->validate([
+            'viewer_email' => 'nullable|email|max:254',
+            'expires_in_days' => 'nullable|integer|min:1|max:365',
+        ]);
+        $payload = [
+            'allow_download' => $r->boolean('allow_download'),
+            'allow_ask' => $r->boolean('allow_ask'),
+        ];
+        if ($r->filled('viewer_email')) $payload['viewer_email'] = trim($r->input('viewer_email'));
+        if ($r->filled('expires_in_days')) $payload['expires_in_days'] = (int) $r->input('expires_in_days');
+        try {
+            $res = $this->http($r)->post($this->api.'/api/docs/'.$doc.'/share', $payload);
+        } catch (\Throwable) {
+            return redirect('/app')->with('error', 'Could not reach the Docwise API.');
+        }
         if ($res->failed()) return redirect('/app')->with('error', $res->json('detail') ?? 'Share failed.');
         return redirect('/app')->with('share', url('/s/'.$res->json('token')));
     }
@@ -145,9 +281,124 @@ class DocwiseController extends Controller
     public function deleteDoc(Request $r, string $doc)
     {
         if ($g = $this->guard($r)) return $g;
-        $res = $this->http($r)->delete($this->api.'/api/docs/'.$doc);
+        try {
+            $res = $this->http($r)->delete($this->api.'/api/docs/'.$doc);
+        } catch (\Throwable) {
+            return redirect('/app')->with('error', 'Could not reach the Docwise API.');
+        }
         if ($res->failed()) return redirect('/app')->with('error', $res->json('detail') ?? 'Delete failed.');
         return redirect('/app')->with('success', 'Document deleted, with its chunks, share links and signals.');
+    }
+
+    public function analytics(Request $r)
+    {
+        if ($g = $this->guard($r)) return $g;
+        $res = $this->apiGet($r, '/api/analytics');
+        if ($this->sessionExpired($r, $res)) return redirect('/login');
+        $sections = $res['error'] ? [] : $this->sections($res['data'],
+            ['docs', 'page_views', 'questions', 'intent', 'alerts'], 'Analytics');
+        // Headline numbers: scalar sections, or row counts for list sections.
+        $stats = [];
+        foreach ($sections as $s) {
+            if ($s['kind'] === 'scalar') $stats[] = ['label' => $s['title'], 'value' => $s['value']];
+            elseif (in_array($s['kind'], ['table', 'list'])) $stats[] = ['label' => $s['title'], 'value' => count($s['rows'])];
+        }
+        return view('analytics', ['sections' => $sections, 'stats' => $stats,
+            'error' => $res['error'], 'user' => $this->user($r)]);
+    }
+
+    public function evals(Request $r)
+    {
+        if ($g = $this->guard($r)) return $g;
+        $res = $this->apiGet($r, '/api/evals');
+        if ($this->sessionExpired($r, $res)) return redirect('/login');
+        return view('evals', ['sections' => $res['error'] ? [] : $this->sections($res['data'],
+            ['summary', 'evals', 'runs', 'results'], 'Eval runs'),
+            'error' => $res['error'], 'user' => $this->user($r)]);
+    }
+
+    public function audit(Request $r)
+    {
+        if ($g = $this->guard($r)) return $g;
+        $res = $this->apiGet($r, '/api/audit');
+        if ($this->sessionExpired($r, $res)) return redirect('/login');
+        return view('audit', ['sections' => $res['error'] ? [] : $this->sections($res['data'],
+            ['events', 'audit', 'entries', 'logs'], 'Audit events'),
+            'error' => $res['error'], 'user' => $this->user($r)]);
+    }
+
+    public function platform(Request $r)
+    {
+        if ($g = $this->guard($r)) return $g;
+        $keys = $this->apiGet($r, '/api/api-keys');
+        if ($this->sessionExpired($r, $keys)) return redirect('/login');
+        $hooks = $this->apiGet($r, '/api/webhooks');
+        if ($this->sessionExpired($r, $hooks)) return redirect('/login');
+        return view('platform', [
+            'apiKeys' => $this->asList($keys['data'], ['api_keys', 'keys']),
+            'webhooks' => $this->asList($hooks['data'], ['webhooks']),
+            'keysError' => $keys['error'], 'hooksError' => $hooks['error'],
+            'newKey' => session('new_api_key'), 'user' => $this->user($r),
+        ]);
+    }
+
+    public function createApiKey(Request $r)
+    {
+        if ($g = $this->guard($r)) return $g;
+        $r->validate(['name' => 'required|string|max:120']);
+        try {
+            $res = $this->http($r)->post($this->api.'/api/api-keys',
+                ['name' => trim($r->input('name'))]);
+        } catch (\Throwable) {
+            return redirect('/platform')->with('error', 'Could not reach the Docwise API.');
+        }
+        if ($res->failed()) return redirect('/platform')->with('error', $res->json('detail') ?? 'Could not create the API key.');
+        $secret = $res->json('key') ?? $res->json('api_key') ?? $res->json('token') ?? $res->json('secret');
+        return redirect('/platform')
+            ->with('success', 'API key created.'.($secret ? ' Copy it now — it is shown only once.' : ''))
+            ->with('new_api_key', $secret);
+    }
+
+    public function deleteApiKey(Request $r, string $id)
+    {
+        if ($g = $this->guard($r)) return $g;
+        try {
+            $res = $this->http($r)->delete($this->api.'/api/api-keys/'.$id);
+        } catch (\Throwable) {
+            return redirect('/platform')->with('error', 'Could not reach the Docwise API.');
+        }
+        if ($res->failed()) return redirect('/platform')->with('error', $res->json('detail') ?? 'Could not delete the API key.');
+        return redirect('/platform')->with('success', 'API key deleted.');
+    }
+
+    public function createWebhook(Request $r)
+    {
+        if ($g = $this->guard($r)) return $g;
+        $r->validate(['url' => 'required|url|max:2048', 'events' => 'nullable|string|max:500']);
+        $payload = ['url' => trim($r->input('url'))];
+        if ($r->filled('events')) {
+            $payload['events'] = array_values(array_filter(array_map('trim',
+                explode(',', $r->input('events')))));
+        }
+        try {
+            $res = $this->http($r)->post($this->api.'/api/webhooks', $payload);
+        } catch (\Throwable) {
+            return redirect('/platform')->with('error', 'Could not reach the Docwise API.');
+        }
+        if ($res->failed()) return redirect('/platform')->with('error', $res->json('detail') ?? 'Could not create the webhook.');
+        return redirect('/platform')->with('success', 'Webhook created.');
+    }
+
+    public function deleteWebhook(Request $r, string $id)
+    {
+        if ($g = $this->guard($r)) return $g;
+        try {
+            $res = $this->http($r)->delete($this->api.'/api/webhooks/'.$id);
+        } catch (\Throwable) {
+            return redirect('/platform')->with('error', 'Could not reach the Docwise API.');
+        }
+        if ($res->failed()) return redirect('/platform')->with('error', $res->json('detail') ?? 'Could not delete the webhook.');
+        return redirect('/platform')->with('success', 'Webhook deleted.');
     }
 
     public function users(Request $r)

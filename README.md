@@ -1,5 +1,10 @@
 # docwise — document Q&A with citations, tenant isolation, evals, MCP
 
+v4 adds OCR (docTR), data rooms, analytics, API keys, webhooks and
+usage metering on top of the v3 app — see "v4" at the bottom. The
+JSON store remains the live default; Postgres + pgvector is an
+optional, not-yet-cut-over migration (`docs/POSTGRES_MIGRATION.md`).
+
 A small but real exercise in the shape of a document-sharing AI product:
 customers share fundraising/acquisition documents, ask questions answered
 only from those documents with page citations, and see which viewers are
@@ -138,3 +143,235 @@ unsupported claims, and ranks viewers by intent.
 - Delete removes document, chunks, share links and viewer signals.
 - Uploads index asynchronously: status `indexing -> ready|failed`,
   UI polls with an animated loader; upload errors surface in the UI.
+
+## v4: OCR, data rooms, analytics, API keys, webhooks, usage
+
+v4 turns the single-document tool into something a team can run a
+process on: scanned documents ingest instead of failing, documents
+group into shareable data rooms, owners see engagement analytics
+instead of raw signals, and other systems can integrate through
+scoped API keys, signed webhooks and metered usage. Everything below
+keeps the v1–v3 invariants: tenant scope comes from auth (session,
+share token or API key), never from a request argument; answers cite
+verified chunks or abstain; the JSON store stays the default until
+the Postgres cutover is done deliberately.
+
+### Features
+
+- **OCR ingest (docTR).** Scanned/image PDFs and images no longer
+  fail loudly — they go through OCR (below). `.xlsx` spreadsheets
+  ingest via openpyxl with sheet/row provenance standing in for page
+  numbers, so citations still point somewhere checkable.
+- **Data rooms.** A room groups documents under one share link with
+  its own viewer list, expiry and revocation. Viewers ask across the
+  whole room; citations name the document and page. Removing a
+  document from a room (or deleting it) takes effect for existing
+  room links immediately.
+- **Analytics.** Per-document and per-room engagement: views, unique
+  viewers, time spent, questions asked, downloads/forwards, and the
+  intent ranking from v1 (log time + revisits + forwards) rolled up
+  per viewer and per room, over a selectable window.
+- **API keys.** Per-tenant keys with scopes (e.g. `docs:read`,
+  `docs:write`, `ask`, `rooms:read`, `analytics:read`), optional
+  expiry, last-used tracking and instant revocation. Keys are shown
+  once at creation and stored hashed, like session tokens.
+- **Webhooks.** Per-tenant endpoints subscribed to events
+  (`document.ready`, `document.failed`, `room.viewed`,
+  `question.asked`, `share.revoked`, …), HMAC-signed, retried with
+  backoff, with a delivery log.
+- **Usage metering.** Every ingest/OCR/embed/ask/rerank/LLM call is
+  recorded per tenant (and per API key): tokens, model tier, USD,
+  latency — the v1 cost ledger, exposed as an API and an analytics
+  view, so quotas and billing have numbers to stand on.
+- **Evals as a product surface.** The labelled-set harness (below)
+  runs on demand and per release, storing runs so regressions are
+  visible as a trend, not rediscovered by customers.
+
+### Architecture (v4)
+
+```
+upload (PDF / text / xlsx / image)
+  -> extract text per page (pypdfium2 render + docTR OCR for
+     pages with little/no extractable text; openpyxl for sheets)
+  -> chunk by structure (headings = sections, never cross a page)
+  -> embed (HF bge-small-en-v1.5, CPU; hashing fallback)
+  -> store: JSON file (default, live) | Postgres + pgvector (optional
+     profile, migration in docs/POSTGRES_MIGRATION.md)
+  -> hybrid retrieval (vector cosine + BM25) -> rerank (NIM, fallback)
+  -> cited answer -> citation verification -> abstain if unsupported
+  -> side effects: viewer/usage events, analytics rollups,
+     webhook deliveries (signed, retried)
+```
+
+- `frontend/` — Laravel UI (landing, app, rooms, analytics, keys,
+  webhooks) calling the API; no business rules of its own.
+- `backend/` — FastAPI service; auth by session token, share token
+  or API key, all resolving tenant server-side; RBAC from v3 applies
+  to sessions, scopes apply to API keys.
+- `src/docwise/` — core: chunking, embeddings, retrieval, verified
+  answers, evals, MCP server (tenant from token, as before).
+
+### OCR with docTR
+
+- Pipeline: `pypdfium2` renders each PDF page; pages whose embedded
+  text falls under `DOCWISE_OCR_MIN_CHARS_PER_PAGE` (default 40) are
+  OCR'd with docTR (detection `db_resnet50` + recognition
+  `crnn_vgg16_bn` by default, CPU torch — same runtime as the
+  embeddings, no extra service, no per-page API cost).
+- `DOCWISE_OCR=auto|off|doctr`: auto (default) OCRs only text-poor
+  pages, off restores the old fail-loudly behaviour, doctr forces OCR
+  on every page. `DOCWISE_OCR_DPI` (default 200) trades speed for
+  accuracy on small print.
+- OCR text enters the same chunk/citation path as extracted text,
+  flagged `ocr: true` on the chunk so answers and analytics can tell
+  scanned provenance from native text. Page numbers are preserved;
+  bounding-box provenance is not stored yet (see limits).
+- Indexing stays asynchronous (`indexing -> ready|failed`); OCR is
+  the slow step on CPU, so large scans take minutes, not seconds,
+  and the UI status is the honest progress signal.
+
+### Data rooms
+
+- Room = named set of the tenant's documents + share settings
+  (expiry, revoke, optional viewer email capture). One link per room
+  (`/s/{token}` as with documents); the token resolves tenant + room
+  server-side and can never reach documents outside the room.
+- Asking in a room retrieves across its documents only; citations
+  carry document title + page. Tenant isolation tests extend to
+  rooms: a room link from tenant A cannot see tenant B, and a
+  document removed from the room stops answering through it.
+- Per-room analytics aggregate the member documents' viewer events.
+
+### Analytics
+
+- Events: view, ask, download, forward, revisit — each stamped with
+  tenant, document/room, viewer and duration. Rollups: totals,
+  unique viewers, questions per document, top viewers by intent
+  score, activity over time.
+- The intent score stays a transparent heuristic (log time +
+  revisits + forwards), shown with its inputs, not as a black-box
+  grade. It ranks follow-ups; it does not predict outcomes.
+- Retention via `DOCWISE_ANALYTICS_RETENTION_DAYS` (default 400).
+
+### Evals
+
+- Same harness as v1: 20 hand-labelled questions over synthetic
+  pitch/CIM documents — answerable, unanswerable, cross-tenant bait,
+  terse queries — scored on answer accuracy, citation coverage,
+  citation correctness, abstention, and grader-vs-human agreement.
+- v4 stores each run (dataset, metrics, timestamp) so embedding,
+  chunking, OCR or rerank changes are compared against the previous
+  run before they ship. OCR'd and spreadsheet documents need their
+  own labelled cases before their numbers mean anything.
+- Perfect scores on 20 synthetic questions still prove the harness,
+  not the product. Real documents and real questions, hand-labelled,
+  are where this earns trust.
+
+### API (v4 surface)
+
+Auth: `Authorization: Bearer <session-or-api-key>` for app/API
+calls; share tokens only on `/api/shared/...`. Tenant is always
+derived from the credential. Errors are structured
+`{code, message, hint}`.
+
+| area | endpoints |
+|---|---|
+| health/auth | `GET /health`, `POST /api/auth/login`, `POST /api/auth/logout`, `GET /api/auth/me` |
+| users (RBAC) | `GET/POST /api/users`, `PATCH /api/users/{id}/role`, `DELETE /api/users/{id}` |
+| documents | `GET /api/docs`, `POST /api/docs`, `POST /api/docs/upload`, `DELETE /api/docs/{id}`, `POST /api/ask` |
+| sharing | `POST /api/docs/{id}/share`, `GET /api/docs/{id}/signals`, `GET /api/shared/{token}`, `POST /api/shared/{token}/ask` |
+| data rooms | `GET/POST /api/rooms`, `GET/PATCH/DELETE /api/rooms/{id}`, `POST/DELETE /api/rooms/{id}/docs/{doc_id}`, `POST /api/rooms/{id}/share` |
+| analytics | `GET /api/analytics/overview`, `GET /api/analytics/docs/{id}`, `GET /api/analytics/rooms/{id}`, `GET /api/analytics/viewers` |
+| api keys | `GET/POST /api/api-keys`, `DELETE /api/api-keys/{id}` (revoke) |
+| webhooks | `GET/POST /api/webhooks`, `PATCH/DELETE /api/webhooks/{id}`, `GET /api/webhooks/{id}/deliveries` |
+| usage | `GET /api/usage` (per tenant/key, windowed), `GET /api/usage/summary` |
+| evals | `POST /api/evals/run`, `GET /api/evals/runs` |
+
+API-key and webhook management require an admin session — a leaked
+scoped key cannot mint more keys or redirect webhooks. Rate limiting
+is per key/session (`DOCWISE_RATE_LIMIT_PER_MINUTE`, default 120).
+
+### API keys, webhooks, usage — details
+
+- **Keys:** created with name + scopes + optional expiry; the secret
+  is returned once, only its hash and display prefix are stored.
+  Revocation is immediate. `last_used_at` makes stale keys visible.
+- **Webhooks:** payloads are JSON `{event, tenant_id, data,
+  created_at}`, signed `HMAC-SHA256` with the endpoint secret
+  (`X-Docwise-Signature` header) so receivers can verify origin.
+  Delivery is at-least-once with exponential backoff up to
+  `DOCWISE_WEBHOOK_MAX_RETRIES` (default 5) and
+  `DOCWISE_WEBHOOK_TIMEOUT_SECONDS` (default 10) per attempt;
+  receivers must deduplicate on event id. Every attempt lands in
+  the delivery log. Endpoint URLs must be HTTPS outside local dev.
+- **Usage:** one row per metered operation (ingest, OCR page, embed,
+  ask, rerank, LLM) with tokens/model/USD/latency, attributed to
+  tenant and API key. Retention `DOCWISE_USAGE_RETENTION_DAYS`
+  (default 400). Usage is reporting, not enforcement — hard quotas
+  are future work.
+
+### Storage: JSON default, Postgres optional
+
+Live storage is still the JSON file on the `docwise-data` volume —
+v4 does not change that, so deploys cannot break the running app.
+`docker-compose.yml` gains an opt-in `db` service (Postgres 16 +
+pgvector) behind `--profile postgres`, and the API takes a
+`DATABASE_URL` env var that is **empty by default**. Schema, RLS
+design, backfill and cutover/rollback steps:
+[`docs/POSTGRES_MIGRATION.md`](docs/POSTGRES_MIGRATION.md). Do not set
+`DATABASE_URL` in production until the backend reads it and the
+runbook has been followed with a backup.
+
+### Configuration (new in v4)
+
+All optional; unset keeps current behaviour. See `.env.example`.
+
+| var | default | meaning |
+|---|---|---|
+| `DATABASE_URL` | empty | empty = JSON store; set only at Postgres cutover |
+| `POSTGRES_DB/USER/PASSWORD` | `docwise`/`docwise`/— | optional `postgres` profile only |
+| `DOCWISE_OCR` | `auto` | `auto` \| `off` \| `doctr` |
+| `DOCWISE_OCR_MIN_CHARS_PER_PAGE` | `40` | below this, a page is OCR'd |
+| `DOCWISE_OCR_DPI` | `200` | render DPI for OCR |
+| `DOCWISE_DOCTR_DET_MODEL` / `DOCWISE_DOCTR_RECO_MODEL` | `db_resnet50` / `crnn_vgg16_bn` | docTR models |
+| `DOCWISE_SHARE_LINK_TTL_DAYS` / `DOCWISE_ROOM_LINK_TTL_DAYS` | `0` | 0 = no expiry |
+| `DOCWISE_RATE_LIMIT_PER_MINUTE` | `120` | per API key / session |
+| `DOCWISE_WEBHOOK_TIMEOUT_SECONDS` / `DOCWISE_WEBHOOK_MAX_RETRIES` | `10` / `5` | webhook delivery |
+| `DOCWISE_USAGE_RETENTION_DAYS` / `DOCWISE_ANALYTICS_RETENTION_DAYS` | `400` / `400` | retention |
+| `DOCWISE_EVALS_ENABLED` | `true` | eval run endpoint |
+
+Secrets (super-admin password, `APP_KEY`, `NVIDIA_API_KEY`, Postgres
+password) live only in the server `.env` / Dokploy env, never in the
+repo; `.env.example` carries names and placeholders only.
+
+### Honest limits (v4)
+
+- **Postgres is designed, not live.** Schema + runbook exist; the
+  backend still reads/writes JSON, so concurrency, multi-replica and
+  corpus size limits of the JSON store all still apply until cutover.
+- **OCR quality is docTR-on-CPU quality:** good on clean printed
+  scans, weak on handwriting, dense tables, stamps and low-contrast
+  copies; numbers can be misread, and citation verification checks
+  the answer against the OCR text — if OCR misread the page, the
+  citation faithfully points at a wrong number. No bounding-box
+  highlighting yet, so viewers verify by page, not by region.
+- **OCR is slow on CPU** (seconds per page); bulk scan ingest is a
+  batch job, not an interactive one. docTR models download on first
+  use unless baked into the image/cache.
+- **Analytics intent is a heuristic**, untuned against real
+  follow-up outcomes; small viewer counts make rankings noisy.
+- **Webhooks are at-least-once**, not exactly-once; receivers must
+  dedupe. No webhook replay UI beyond the delivery log yet.
+- **Usage metering reports; it does not enforce.** No hard quotas,
+  no billing integration, USD figures for open-source models are
+  compute estimates, not invoices.
+- **API keys are bearer secrets** — no OAuth client-credentials flow,
+  no IP allowlisting, no per-key document scoping beyond tenant +
+  scopes. SSO/SAML and audit logs are not in v4.
+- **Evals are still 20 synthetic questions.** OCR, xlsx and room
+  Q&A need their own labelled sets; until then their quality is
+  asserted, not measured.
+- Extractive/verified answers still cannot synthesise freely across
+  pages; generative answers pass the same citation verification and
+  unsupported sentences drop — by design, some true-but-uncitable
+  answers will abstain.

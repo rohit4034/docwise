@@ -18,14 +18,17 @@ RANK = {r: i for i, r in enumerate(ROLES)}
 PERMISSIONS = {
     "viewer": {"shared.ask"},
     "user": {"shared.ask", "docs.read_own", "docs.upload", "docs.ask",
-             "docs.delete_own", "docs.share"},
+             "docs.delete_own", "docs.share", "rooms.manage",
+             "analytics.read", "platform.manage"},
     "admin": {"shared.ask", "docs.read_own", "docs.read_all", "docs.upload",
               "docs.ask", "docs.delete_own", "docs.delete_any",
-              "docs.share", "users.manage"},
+              "docs.share", "users.manage", "rooms.manage",
+              "analytics.read", "platform.manage", "audit.read"},
     "super_admin": {"shared.ask", "docs.read_own", "docs.read_all",
                     "docs.upload", "docs.ask", "docs.delete_own",
                     "docs.delete_any", "docs.share", "users.manage",
-                    "users.assign_role", "users.delete"},
+                    "users.assign_role", "users.delete", "rooms.manage",
+                    "analytics.read", "platform.manage", "audit.read"},
 }
 
 SESSION_TTL = 7 * 24 * 3600

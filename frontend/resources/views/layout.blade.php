@@ -9,12 +9,25 @@
 *{box-sizing:border-box}body{margin:0;font-family:-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;background:var(--bg);color:var(--text);line-height:1.55;font-size:15.5px}
 h1,h2,h3,.serif{font-family:Georgia,'Times New Roman',serif;font-weight:500}
 .wrap{max-width:920px;margin:0 auto;padding:28px 20px 80px}
-nav{display:flex;align-items:center;gap:18px;padding:16px 20px;max-width:920px;margin:0 auto}
+nav{display:flex;align-items:center;gap:14px 18px;padding:16px 20px;max-width:920px;margin:0 auto;flex-wrap:wrap}
 nav .brand{font-family:Georgia,serif;font-size:21px;color:var(--text);text-decoration:none}
 nav .spacer{flex:1}nav a{color:var(--muted);text-decoration:none;font-size:14.5px}nav a:hover{color:var(--accent)}
 .card{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:22px;margin-bottom:18px}
 .card h2{font-size:17px;margin:0 0 12px;font-weight:600;font-family:inherit}
-input[type=text],input[type=email],input[type=password],select{width:100%;padding:11px 13px;border:1px solid var(--border);border-radius:9px;background:var(--bg);color:var(--text);font:inherit;margin-bottom:10px}
+input[type=text],input[type=email],input[type=password],input[type=number],input[type=url],select,textarea{width:100%;padding:11px 13px;border:1px solid var(--border);border-radius:9px;background:var(--bg);color:var(--text);font:inherit;margin-bottom:10px}
+input[type=file]{margin-bottom:10px;max-width:100%}
+label.check{display:flex;align-items:center;gap:8px;font-size:14px;margin:4px 0 10px;cursor:pointer}
+label.field{display:block;font-size:13.5px;color:var(--muted);margin-bottom:4px}
+details{margin-top:10px}details summary{cursor:pointer;color:var(--accent);font-size:14px;padding:4px 0}
+details .panel{border-top:1px solid var(--border);margin-top:8px;padding-top:12px}
+.inline-form{display:flex;gap:8px;flex-wrap:wrap;align-items:flex-start}
+.inline-form input,.inline-form select{width:auto;flex:1;min-width:180px;margin-bottom:0}
+.tablewrap{overflow-x:auto;-webkit-overflow-scrolling:touch}
+code{background:var(--accent-soft);border-radius:6px;padding:2px 7px;font-size:13.5px;word-break:break-all}
+.suggested{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
+.suggested button{padding:6px 12px;font-size:13px;text-align:left}
+.summary{white-space:pre-wrap;margin:10px 0 4px}
+@media(max-width:640px){nav .meta{display:none}}
 button,.btn{background:var(--accent);color:#fff;border:0;padding:10px 20px;border-radius:9px;font:inherit;cursor:pointer;text-decoration:none;display:inline-block;font-size:14.5px}
 button.ghost,.btn.ghost{background:transparent;color:var(--accent);border:1px solid var(--border)}
 button.danger{background:transparent;color:var(--danger);border:1px solid var(--border)}
@@ -58,6 +71,10 @@ footer{color:var(--muted);font-size:13.5px;padding:30px 20px;max-width:920px;mar
       <span class="meta">{{ $user['email'] }}</span>
       <span class="badge role">{{ str_replace('_',' ',$user['role']) }}</span>
       <a href="/app">Documents</a>
+      <a href="/analytics">Analytics</a>
+      <a href="/evals">Evals</a>
+      <a href="/audit">Audit</a>
+      <a href="/platform">Platform</a>
       @if(in_array('users.manage', $user['permissions'] ?? []))<a href="/admin/users">Users</a>@endif
       <form method="POST" action="/logout" style="display:inline">@csrf<button class="ghost" type="submit">Log out</button></form>
     @else
@@ -70,6 +87,7 @@ footer{color:var(--muted);font-size:13.5px;padding:30px 20px;max-width:920px;mar
 <div class="wrap">
 @if(session('error'))<div class="flash error">{{ session('error') }}</div>@endif
 @if(session('success'))<div class="flash success">{{ session('success') }}</div>@endif
+@if($errors->any())<div class="flash error">{{ $errors->first() }}</div>@endif
 @yield('content')
 </div>
 <footer>Docwise — verified citations, tenant isolation, evals before opinions.</footer>

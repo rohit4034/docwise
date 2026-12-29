@@ -4,3 +4,10 @@ python-multipart>=0.0.9
 # Open-source embeddings (CPU). torch itself is installed from the
 # PyTorch CPU index in backend/Dockerfile to avoid CUDA wheels.
 sentence-transformers>=3.0
+# v4: OCR for scanned/image PDFs. docTR (detection + recognition) runs
+# on the same CPU torch as the embeddings; pypdfium2 renders PDF pages
+# to images for it. Models download on first use unless baked/cached.
+python-doctr>=0.8
+pypdfium2>=4.30
+# v4: spreadsheet ingest (.xlsx sheets -> text with sheet/row provenance).
+openpyxl>=3.1

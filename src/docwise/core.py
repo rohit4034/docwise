@@ -206,6 +206,11 @@ class Document:
     owner_id: str = ""
     status: str = "ready"  # uploading|indexing|ready|failed
     error: str = ""
+    room_id: str = ""
+    source_type: str = "text"
+    summary: str = ""
+    suggested_questions: list = field(default_factory=list)
+    created_at: float = 0.0
 
 
 class Store:
@@ -226,9 +231,15 @@ class Store:
 
     # -- ingest
     def ingest(self, tenant_id: str, title: str, text: Optional[str] = None,
-               pdf_bytes: Optional[bytes] = None, owner_id: str = "") -> Document:
+               pdf_bytes: Optional[bytes] = None, owner_id: str = "",
+               pages: Optional[Sequence[str]] = None,
+               room_id: str = "", source_type: str = "text") -> Document:
         t0 = time.time()
-        if pdf_bytes is not None:
+        if pages is not None:
+            pages = [p for p in pages if p and p.strip()]
+            if not pages:
+                raise ValueError("no extractable text in document")
+        elif pdf_bytes is not None:
             pages = extract_pdf_pages(pdf_bytes)
             if not pages:
                 raise ValueError("no extractable text (scanned PDF? OCR required)")
@@ -247,7 +258,9 @@ class Store:
         # re-ingest replaces, never duplicates
         self.chunks[tenant_id] = [c for c in self.chunks[tenant_id] if c.doc_id != doc_id]
         self.chunks[tenant_id].extend(chunks)
-        doc = Document(doc_id, tenant_id, title, len(pages), len(chunks), owner_id)
+        doc = Document(doc_id, tenant_id, title, len(pages), len(chunks), owner_id,
+                       room_id=room_id, source_type=source_type,
+                       created_at=time.time())
         self.docs[tenant_id][doc_id] = doc
         self.costs.record("ingest", tenant_id, doc_id,
                           sum(approx_tokens(c.text) for c in chunks), "embed",
@@ -305,11 +318,18 @@ class Store:
         return out
 
     # -- sharing + viewer signals
-    def share(self, tenant_id: str, doc_id: str) -> str:
+    def share(self, tenant_id: str, doc_id: str, viewer_email: str = "",
+              expires_at: float = 0.0, allow_download: bool = True,
+              allow_ask: bool = True) -> str:
         if doc_id not in self.docs.get(tenant_id, {}):
             raise KeyError("document not found for tenant")
         token = hashlib.sha256(f"{tenant_id}|{doc_id}|{time.time()}".encode()).hexdigest()[:24]
-        self.shares[token] = {"tenant_id": tenant_id, "doc_id": doc_id, "revoked": False}
+        self.shares[token] = {"tenant_id": tenant_id, "doc_id": doc_id,
+                              "revoked": False, "viewer_email": viewer_email,
+                              "expires_at": expires_at,
+                              "allow_download": allow_download,
+                              "allow_ask": allow_ask,
+                              "created_at": time.time()}
         return token
 
     def revoke_share(self, tenant_id: str, token: str) -> bool:

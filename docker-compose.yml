@@ -8,6 +8,12 @@ services:
       - DOCWISE_SUPERADMIN_EMAIL=${DOCWISE_SUPERADMIN_EMAIL:-rohitkhatri404@gmail.com}
       - DOCWISE_SUPERADMIN_PASSWORD=${DOCWISE_SUPERADMIN_PASSWORD}
       - NVIDIA_API_KEY=${NVIDIA_API_KEY:-}
+      # v4: empty (default) = JSON store above, live behaviour unchanged.
+      # Set only during the deliberate Postgres cutover — see
+      # docs/POSTGRES_MIGRATION.md. Placeholder shape:
+      #   postgresql://docwise:<password>@db:5432/docwise
+      - DATABASE_URL=${DATABASE_URL:-}
+      - DOCWISE_OCR=${DOCWISE_OCR:-auto}
     volumes:
       - docwise-data:/data
     expose: ["8000"]
@@ -25,5 +31,27 @@ services:
       - CACHE_STORE=file
     ports: ["8080:8080"]
     depends_on: [api]
+  # v4, OPTIONAL: Postgres + pgvector. Not started by plain
+  # `docker compose up`; only with `--profile postgres`. The api does
+  # not depend on it and keeps using the JSON store until DATABASE_URL
+  # is set at cutover (docs/POSTGRES_MIGRATION.md).
+  db:
+    image: pgvector/pgvector:pg16
+    profiles: ["postgres"]
+    environment:
+      - POSTGRES_DB=${POSTGRES_DB:-docwise}
+      - POSTGRES_USER=${POSTGRES_USER:-docwise}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-}
+    volumes:
+      - docwise-pgdata:/var/lib/postgresql/data
+    expose: ["5432"]
+    # Uncomment for local debugging only; never expose publicly.
+    # ports: ["127.0.0.1:5432:5432"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER:-docwise} -d $${POSTGRES_DB:-docwise}"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
 volumes:
   docwise-data:
+  docwise-pgdata:

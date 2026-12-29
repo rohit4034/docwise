@@ -16,7 +16,7 @@ import time
 from collections import Counter
 from typing import Optional
 
-from . import auth, embeddings, nim
+from . import auth, embeddings, extractors, nim, platform as plat
 from .answer import ask as extractive_ask, verify_citation
 from .core import Chunk, Document, Store, approx_tokens, cosine, embed, tokens
 
@@ -30,6 +30,15 @@ class Service:
         self.data_file = data_file
         self.users = {}      # id -> user dict (password hashed)
         self.sessions = {}   # token_hash -> {user_id, expires}
+        self.rooms = {}      # id -> {id,tenant,name,owner_id,created_at}
+        self.audit = []      # [{ts,tenant,actor,action,ref}]
+        self.api_keys = {}   # key_hash -> {id,user_id,tenant,role,name,revoked}
+        self.webhooks = {}   # id -> {id,tenant,url,events,owner_id}
+        self.usage = {}      # f"{user_id}|{date}|{kind}" -> count
+        self.question_log = []
+        self.page_views = []
+        self.webhook_log = []
+        self._webhook_sender = None
         if data_file and os.path.exists(data_file):
             self._load()
         self.seed_superadmin()
@@ -51,6 +60,11 @@ class Service:
             "views": self.store.views,
             "users": self.users,
             "sessions": self.sessions,
+            "rooms": self.rooms, "audit": self.audit[-1000:],
+            "api_keys": self.api_keys, "webhooks": self.webhooks,
+            "usage": self.usage, "question_log": self.question_log[-1000:],
+            "page_views": self.page_views[-2000:],
+            "webhook_log": self.webhook_log[-200:],
         }
         tmp = self.data_file + ".tmp"
         with open(tmp, "w") as f:
@@ -62,7 +76,9 @@ class Service:
             data = json.load(f)
         for t, docs in data.get("docs", {}).items():
             for d in docs:
-                self.store.docs[t][d["doc_id"]] = Document(**d)
+                fields = {k: v for k, v in d.items()
+                          if k in Document.__dataclass_fields__}
+                self.store.docs[t][d["doc_id"]] = Document(**fields)
         for t, cs in data.get("chunks", {}).items():
             for c in cs:
                 chunk = Chunk(c["chunk_id"], c["tenant_id"], c["doc_id"],
@@ -73,6 +89,14 @@ class Service:
         self.store.views = data.get("views", [])
         self.users = data.get("users", {})
         self.sessions = data.get("sessions", {})
+        self.rooms = data.get("rooms", {})
+        self.audit = data.get("audit", [])
+        self.api_keys = data.get("api_keys", {})
+        self.webhooks = data.get("webhooks", {})
+        self.usage = data.get("usage", {})
+        self.question_log = data.get("question_log", [])
+        self.page_views = data.get("page_views", [])
+        self.webhook_log = data.get("webhook_log", [])
         self._reembed_stale()
 
     def _reembed_stale(self):
@@ -95,30 +119,66 @@ class Service:
 
     # ------------------------------------------------ ingest
     def ingest(self, tenant: str, title: str, text: str = None,
-               pdf_bytes: bytes = None, owner_id: str = "") -> dict:
+               pdf_bytes: bytes = None, owner_id: str = "",
+               pages=None, room_id: str = "",
+               source_type: str = "text") -> dict:
         doc = self.store.ingest(tenant, title, text=text,
-                                pdf_bytes=pdf_bytes, owner_id=owner_id)
+                                pdf_bytes=pdf_bytes, owner_id=owner_id,
+                                pages=pages, room_id=room_id,
+                                source_type=source_type)
+        self._enrich(tenant, doc)
+        self._audit(tenant, owner_id, "doc.ingest", doc.doc_id)
+        self._fire(tenant, "doc.ready", {"doc_id": doc.doc_id,
+                                         "title": doc.title})
         self._save()
-        return {"doc_id": doc.doc_id, "title": doc.title,
-                "pages": doc.pages, "chunks": doc.chunks,
-                "owner_id": doc.owner_id,
-                "status": doc.status}
+        return self._doc_dict(doc)
+
+    def _doc_dict(self, d) -> dict:
+        return {"doc_id": d.doc_id, "title": d.title, "pages": d.pages,
+                "chunks": d.chunks, "owner_id": d.owner_id,
+                "status": getattr(d, "status", "ready"),
+                "error": getattr(d, "error", ""),
+                "room_id": getattr(d, "room_id", ""),
+                "source_type": getattr(d, "source_type", "text"),
+                "summary": getattr(d, "summary", ""),
+                "suggested_questions":
+                    getattr(d, "suggested_questions", [])}
+
+    def _enrich(self, tenant, doc):
+        chunks = [c for c in self.store.chunks.get(tenant, [])
+                  if c.doc_id == doc.doc_id]
+        doc.summary, doc.suggested_questions = plat.summarise(
+            chunks, doc.title)
 
     def ingest_async(self, tenant: str, title: str, text: str = None,
-                     pdf_bytes: bytes = None, owner_id: str = "") -> dict:
+                     pdf_bytes: bytes = None, owner_id: str = "",
+                     data: bytes = None, filename: str = "",
+                     room_id: str = "") -> dict:
         """Create doc in `indexing` state, process in a thread, then
         flip to ready/failed. UI polls list_docs for status."""
         import hashlib as _h, threading
         doc_id = _h.sha256(f"{tenant}|{title}".encode()).hexdigest()[:12]
         doc = Document(doc_id, tenant, title, 0, 0, owner_id,
-                       status="indexing")
+                       status="indexing", room_id=room_id)
         self.store.docs[tenant][doc_id] = doc
         self._save()
 
         def _finish():
             try:
-                self.store.ingest(tenant, title, text=text,
-                                  pdf_bytes=pdf_bytes, owner_id=owner_id)
+                if data is not None:
+                    pages, source = extractors.extract(
+                        filename or title, data)
+                    d = self.store.ingest(
+                        tenant, title, pages=pages, owner_id=owner_id,
+                        room_id=room_id, source_type=source)
+                else:
+                    d = self.store.ingest(
+                        tenant, title, text=text, pdf_bytes=pdf_bytes,
+                        owner_id=owner_id, room_id=room_id)
+                self._enrich(tenant, d)
+                self._audit(tenant, owner_id, "doc.ingest", doc_id)
+                self._fire(tenant, "doc.ready",
+                           {"doc_id": doc_id, "title": title})
             except Exception as e:  # surfaced in UI as failed + reason
                 d = self.store.docs[tenant].get(doc_id)
                 if d:
@@ -130,10 +190,7 @@ class Service:
                 "owner_id": owner_id, "status": "indexing"}
 
     def list_docs(self, tenant: str, owner_id: str = None) -> list:
-        return [{"doc_id": d.doc_id, "title": d.title, "pages": d.pages,
-                 "chunks": d.chunks, "owner_id": d.owner_id,
-                 "status": getattr(d, "status", "ready"),
-                 "error": getattr(d, "error", "")}
+        return [self._doc_dict(d)
                 for d in self.store.docs.get(tenant, {}).values()
                 if owner_id is None or d.owner_id == owner_id]
 
@@ -182,6 +239,12 @@ class Service:
                                     allowed_doc_ids=allowed_doc_ids)
             result["engine"] = "extractive"
         result["latency_ms"] = round((time.time() - t0) * 1000, 1)
+        self.question_log.append(
+            {"tenant": tenant, "doc_id": doc_id or "",
+             "question": question, "abstained": result.get("abstained"),
+             "ts": time.time()})
+        self._fire(tenant, "question.asked",
+                   {"doc_id": doc_id or "", "question": question})
         self.store.costs.record(
             "question", tenant, doc_id or "*",
             approx_tokens(question) + approx_tokens(result.get("answer") or ""),
@@ -223,22 +286,52 @@ class Service:
                 "cached": False, "engine": "nim-llm-verified"}
 
     # ------------------------------------------------ share/signals
-    def share(self, tenant: str, doc_id: str) -> dict:
-        token = self.store.share(tenant, doc_id)
+    def share(self, tenant: str, doc_id: str, viewer_email: str = "",
+              expires_in_days: float = 0, allow_download: bool = True,
+              allow_ask: bool = True, actor: str = "") -> dict:
+        import time as _t
+        expires = _t.time() + expires_in_days * 86400 \
+            if expires_in_days else 0.0
+        token = self.store.share(
+            tenant, doc_id, viewer_email=viewer_email,
+            expires_at=expires, allow_download=allow_download,
+            allow_ask=allow_ask)
+        self._audit(tenant, actor, "share.created", doc_id)
+        self._fire(tenant, "share.created", {"doc_id": doc_id})
         self._save()
-        return {"token": token}
+        return {"token": token, "expires_at": expires,
+                "allow_download": allow_download,
+                "allow_ask": allow_ask, "viewer_email": viewer_email}
 
-    def shared_doc(self, token: str) -> dict:
+    def _valid_share(self, token: str) -> dict:
+        import time as _t
         s = self.store.shares.get(token)
-        if not s or s["revoked"]:
+        if not s or s.get("revoked"):
             raise KeyError("invalid or revoked share link")
+        if s.get("expires_at") and s["expires_at"] < _t.time():
+            raise KeyError("share link expired")
+        return s
+
+    def shared_doc(self, token: str, viewer: str = "viewer") -> dict:
+        s = self._valid_share(token)
         doc = self.store.docs[s["tenant_id"]][s["doc_id"]]
-        return {"title": doc.title, "pages": doc.pages}
+        self.record_page_view(s["tenant_id"], s["doc_id"], viewer, 1)
+        self._save()
+        return {"title": doc.title, "pages": doc.pages,
+                "summary": getattr(doc, "summary", ""),
+                "suggested_questions":
+                    getattr(doc, "suggested_questions", []),
+                "allow_download": s.get("allow_download", True),
+                "allow_ask": s.get("allow_ask", True),
+                "viewer_email": s.get("viewer_email", "")}
 
     def ask_shared(self, token: str, question: str, viewer: str = "viewer") -> dict:
-        s = self.store.shares.get(token)
-        if not s or s["revoked"]:
-            raise KeyError("invalid or revoked share link")
+        s = self._valid_share(token)
+        if not s.get("allow_ask", True):
+            raise PermissionError("asking disabled for this share link")
+        if s.get("viewer_email") and viewer not in (
+                "viewer", s["viewer_email"]):
+            raise PermissionError("share link is for another viewer")
         self.store.record_view(token, viewer, seconds=5)
         result = self.ask(s["tenant_id"], question, doc_id=s["doc_id"])
         self._save()
@@ -253,6 +346,193 @@ class Service:
                 "tenants": len(self.store.docs),
                 "documents": sum(len(d) for d in self.store.docs.values()),
                 "costs": self.store.costs.summary()}
+
+
+    # ------------------------------------------------ v4 platform
+    def _audit(self, tenant, actor, action, ref=""):
+        self.audit.append({"ts": time.time(), "tenant": tenant,
+                           "actor": actor or "", "action": action,
+                           "ref": ref})
+
+    def audit_log(self, tenant, limit=200):
+        return [a for a in self.audit if a["tenant"] == tenant][-limit:]
+
+    def _fire(self, tenant, event, payload):
+        for wh in list(self.webhooks.values()):
+            if wh["tenant"] != tenant:
+                continue
+            if event not in wh.get("events", []):
+                continue
+            res = plat.dispatch_webhook(
+                wh["url"], event, payload,
+                sender=self._webhook_sender)
+            self.webhook_log.append(
+                {"webhook_id": wh["id"], "event": event,
+                 "result": res, "ts": time.time()})
+
+    # rooms
+    def create_room(self, tenant, name, owner_id=""):
+        import hashlib as _h
+        if not (name or "").strip():
+            raise ValueError("room name required")
+        rid = _h.sha256(f"{tenant}|room|{name}|{time.time()}".encode()
+                        ).hexdigest()[:12]
+        room = {"id": rid, "tenant": tenant, "name": name.strip(),
+                "owner_id": owner_id, "created_at": time.time()}
+        self.rooms[rid] = room
+        self._audit(tenant, owner_id, "room.created", rid)
+        self._save()
+        return room
+
+    def list_rooms(self, tenant):
+        out = []
+        for r in self.rooms.values():
+            if r["tenant"] != tenant:
+                continue
+            docs = [d for d in self.store.docs.get(tenant, {}).values()
+                    if getattr(d, "room_id", "") == r["id"]]
+            out.append({**r, "documents": len(docs),
+                        "doc_ids": [d.doc_id for d in docs]})
+        return out
+
+    def assign_room(self, tenant, doc_id, room_id, actor=""):
+        doc = self.get_doc(tenant, doc_id)
+        if not doc:
+            raise KeyError("document not found")
+        if room_id and (room_id not in self.rooms
+                        or self.rooms[room_id]["tenant"] != tenant):
+            raise KeyError("room not found")
+        doc.room_id = room_id
+        self._audit(tenant, actor, "doc.room", doc_id)
+        self._save()
+        return self._doc_dict(doc)
+
+    # analytics
+    def record_page_view(self, tenant, doc_id, viewer, page,
+                         seconds=0.0):
+        self.page_views.append(
+            {"tenant": tenant, "doc_id": doc_id, "viewer": viewer,
+             "page": int(page), "seconds": float(seconds),
+             "ts": time.time()})
+
+    def analytics(self, tenant, owner_id=None):
+        docs = self.list_docs(tenant, owner_id=owner_id)
+        doc_ids = {d["doc_id"] for d in docs}
+        pvs = [v for v in self.page_views
+               if v["tenant"] == tenant and v["doc_id"] in doc_ids]
+        from collections import Counter
+        per_page = Counter((v["doc_id"], v["page"]) for v in pvs)
+        page_time = {}
+        for v in pvs:
+            k = (v["doc_id"], v["page"])
+            page_time[k] = page_time.get(k, 0.0) + v["seconds"]
+        signals, alerts = {}, []
+        for d in docs:
+            try:
+                sig = self.signals(tenant, d["doc_id"])
+            except KeyError:
+                sig = []
+            signals[d["doc_id"]] = sig
+            for a in plat.intent_alerts(sig):
+                alerts.append({**a, "doc_id": d["doc_id"],
+                               "title": d["title"]})
+        log = [q for q in self.question_log if q["tenant"] == tenant
+               and (not q["doc_id"] or q["doc_id"] in doc_ids)]
+        return {
+            "documents": len(docs),
+            "page_views": [{"doc_id": k[0], "page": k[1], "views": n,
+                            "seconds": round(page_time.get(k, 0), 1)}
+                           for k, n in per_page.most_common(50)],
+            "questions": plat.question_insights(log),
+            "intent": signals, "alerts": alerts,
+            "costs": self.store.costs.summary()}
+
+    # api keys / webhooks / usage
+    def create_api_key(self, user, name="default"):
+        raw, h = plat.new_api_key()
+        kid = h[:12]
+        self.api_keys[h] = {"id": kid, "user_id": user["id"],
+                            "tenant": user.get("tenant", "demo"),
+                            "role": user["role"], "name": name,
+                            "revoked": False, "created_at": time.time()}
+        self._audit(user.get("tenant", "demo"), user["id"],
+                    "apikey.created", kid)
+        self._save()
+        return {"id": kid, "name": name, "api_key": raw,
+                "note": "shown once; store it securely"}
+
+    def list_api_keys(self, user):
+        return [{k: v for k, v in rec.items()}
+                for rec in self.api_keys.values()
+                if rec["user_id"] == user["id"] and not rec["revoked"]]
+
+    def revoke_api_key(self, user, key_id):
+        for rec in self.api_keys.values():
+            if rec["id"] == key_id and rec["user_id"] == user["id"]:
+                rec["revoked"] = True
+                self._save()
+                return {"revoked": key_id}
+        raise KeyError("api key not found")
+
+    def user_for_api_key(self, raw):
+        rec = self.api_keys.get(plat.key_hash(raw))
+        if not rec or rec["revoked"]:
+            return None
+        u = self.users.get(rec["user_id"])
+        if not u:
+            return None
+        return {**u, "role": rec["role"], "via_api_key": rec["id"]}
+
+    def create_webhook(self, user, url, events=None):
+        if not (url or "").startswith(("http://", "https://")):
+            raise ValueError("webhook url must be http(s)")
+        events = [e for e in (events or list(plat.WEBHOOK_EVENTS))
+                  if e in plat.WEBHOOK_EVENTS]
+        import hashlib as _h
+        wid = _h.sha256(f"{url}|{time.time()}".encode()).hexdigest()[:12]
+        wh = {"id": wid, "tenant": user.get("tenant", "demo"),
+              "url": url, "events": events, "owner_id": user["id"]}
+        self.webhooks[wid] = wh
+        self._save()
+        return wh
+
+    def list_webhooks(self, tenant):
+        return [w for w in self.webhooks.values()
+                if w["tenant"] == tenant]
+
+    def delete_webhook(self, tenant, webhook_id):
+        wh = self.webhooks.get(webhook_id)
+        if not wh or wh["tenant"] != tenant:
+            raise KeyError("webhook not found")
+        del self.webhooks[webhook_id]
+        self._save()
+        return {"deleted": webhook_id}
+
+    def check_usage(self, user, kind):
+        """kind: questions|uploads. Raises PermissionError over limit."""
+        limit = plat.LIMITS.get(user["role"], {}).get(kind, 0)
+        key = f"{user['id']}|{plat.today()}|{kind}"
+        used = self.usage.get(key, 0)
+        if used >= limit:
+            raise PermissionError(
+                f"daily {kind} limit reached for role {user['role']} "
+                f"({limit}/day)")
+        self.usage[key] = used + 1
+        return {"kind": kind, "used": used + 1, "limit": limit}
+
+    def usage_for(self, user):
+        return {kind: {"used": self.usage.get(
+                    f"{user['id']}|{plat.today()}|{kind}", 0),
+                "limit": plat.LIMITS.get(user["role"], {}).get(kind, 0)}
+                for kind in ("questions", "uploads")}
+
+    def eval_dashboard(self):
+        from .evals import run_evals
+        m = run_evals()
+        m.pop("failures", None)
+        return {"metrics": m, "embedding_backend":
+                embeddings.backend_name(),
+                "nim_available": nim.available()}
 
 
     # ------------------------------------------------ auth / RBAC
