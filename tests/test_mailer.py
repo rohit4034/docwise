@@ -33,6 +33,22 @@ class MailerTest(unittest.TestCase):
         # Cloudflare 403s Python-urllib UA (error 1010) — regression guard
         self.assertTrue(req.get_header("User-agent").startswith("Docwise/"))
 
+    def test_http_error_surfaces_resend_detail(self):
+        import io
+        import urllib.error
+        env = {"RESEND_API_KEY": "test-key",
+               "RESEND_FROM_EMAIL": "Docwise <hi@example.com>"}
+        err = urllib.error.HTTPError(
+            "https://api.resend.com/emails", 422, "Unprocessable",
+            {}, io.BytesIO(b'{"name":"validation_error",'
+                           b'"message":"domain not verified"}'))
+        with mock.patch.dict(os.environ, env), \
+                mock.patch("urllib.request.urlopen", side_effect=err):
+            with self.assertLogs("docwise.mailer", level="WARNING"):
+                out = mailer.send_account_created("a@b.com", "user")
+        self.assertEqual(out, {"sent": False,
+                               "reason": "HTTPError:422:validation_error"})
+
     def test_create_user_sends_welcome_and_survives_failure(self):
         svc = Service(data_file=None)
         with mock.patch.object(mailer, "send_account_created",

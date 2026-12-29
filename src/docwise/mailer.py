@@ -9,11 +9,14 @@ from __future__ import annotations
 
 import html as _html
 import json
+import logging
 import os
 import urllib.error
 import urllib.parse
 import urllib.request
 from typing import Optional
+
+log = logging.getLogger("docwise.mailer")
 
 BASE = os.environ.get("RESEND_BASE_URL", "https://api.resend.com")
 TIMEOUT = float(os.environ.get("RESEND_TIMEOUT", "10"))
@@ -29,6 +32,9 @@ def send_email(to: str, subject: str, text: str,
     key = os.environ.get("RESEND_API_KEY")
     sender = os.environ.get("RESEND_FROM_EMAIL")
     if not key or not sender:
+        log.warning("mail not sent to %s (%s): not_configured "
+                    "(RESEND_API_KEY set=%s, RESEND_FROM_EMAIL set=%s)",
+                    to, subject, bool(key), bool(sender))
         return {"sent": False, "reason": "not_configured"}
     payload = {"from": sender, "to": [to], "subject": subject,
                "text": text}
@@ -44,10 +50,25 @@ def send_email(to: str, subject: str, text: str,
     try:
         with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
             out = json.loads(r.read().decode() or "{}")
+        log.info("mail sent to %s (%s) id=%s", to, subject,
+                 out.get("id"))
         return {"sent": True, "id": out.get("id")}
     except urllib.error.HTTPError as exc:
-        return {"sent": False, "reason": f"HTTPError:{exc.code}"}
+        # Surface Resend's error name/message — discarding the body
+        # made live failures invisible (only a generic UI message).
+        detail = ""
+        try:
+            body = json.loads(exc.read().decode() or "{}")
+            detail = body.get("name") or body.get("message") or ""
+        except Exception:
+            pass
+        reason = f"HTTPError:{exc.code}" + (f":{detail}" if detail
+                                            else "")
+        log.warning("mail FAILED to %s (%s): %s", to, subject, reason)
+        return {"sent": False, "reason": reason}
     except Exception as exc:  # never break account creation
+        log.warning("mail FAILED to %s (%s): %s", to, subject,
+                    type(exc).__name__)
         return {"sent": False, "reason": type(exc).__name__}
 
 
