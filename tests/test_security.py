@@ -230,5 +230,29 @@ class TestPlatformSecurity(unittest.TestCase):
         self.assertNotIn("$900", captured["user"])  # wrong entity out
 
 
+class TestFrontendProxyAndCsp(unittest.TestCase):
+    """Regression: CSP form-action 'self' + http:// redirects.
+
+    Behind Traefik, Laravel must trust the proxy's
+    X-Forwarded-Proto or redirect() emits http:// URLs; Chrome
+    then blocks the form redirect under form-action 'self' and
+    the Create account button appears dead (live, 29 Dec 2026).
+    """
+
+    def _read(self, *parts):
+        path = os.path.join(os.path.dirname(__file__), "..", *parts)
+        with open(path) as f:
+            return f.read()
+
+    def test_trust_proxies_configured(self):
+        bootstrap = self._read("frontend", "bootstrap", "app.php")
+        self.assertIn("trustProxies", bootstrap)
+
+    def test_csp_form_action_self(self):
+        headers = self._read("frontend", "app", "Http",
+                             "Middleware", "SecurityHeaders.php")
+        self.assertIn("form-action 'self'", headers)
+
+
 if __name__ == "__main__":
     unittest.main()
