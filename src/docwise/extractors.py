@@ -163,6 +163,43 @@ def extract_pptx(data: bytes) -> List[str]:
     return [p for p in _xml_texts(zf, slides, "}t") if p.strip()]
 
 
+def pdfium_text_pages(data: bytes) -> List[str]:
+    """Real PDF text layer via pypdfium2 (PDFium), one string per page.
+
+    The stdlib fallback (core.extract_pdf_pages) only understands literal
+    (..) Tj/TJ strings; most real generators (browser print, Word,
+    reportlab with subset fonts) emit hex glyph-id strings with ToUnicode
+    CMaps, so it returns nothing and the PDF was misclassified as scanned
+    and pushed to OCR. PDFium resolves the CMaps. Empty pages are kept as
+    placeholders so citation page numbers never shift. Returns [] when
+    pypdfium2 is unavailable or the file is not a readable PDF.
+    """
+    try:
+        import pypdfium2 as pdfium
+    except ImportError:
+        return []
+    try:
+        pdf = pdfium.PdfDocument(data)
+    except Exception:
+        return []
+    pages = []
+    try:
+        for page in pdf:
+            try:
+                textpage = page.get_textpage()
+                try:
+                    pages.append(textpage.get_text_range() or "")
+                finally:
+                    textpage.close()
+            except Exception:
+                pages.append("")
+            finally:
+                page.close()
+    finally:
+        pdf.close()
+    return pages
+
+
 def ocr_pdf_pages(data: bytes) -> List[str]:
     """docTR OCR on rendered pages. Raises RuntimeError if unavailable."""
     try:
@@ -204,14 +241,28 @@ def _extract(filename: str, data: bytes) -> Tuple[List[str], str]:
     """Return (pages, source_type). Raises ValueError with clear reason."""
     name = (filename or "").lower()
     if name.endswith(".pdf"):
-        pages = [p for p in extract_pdf_pages(data) if p.strip()]
-        if pages:
+        pages = pdfium_text_pages(data)
+        if not any(p.strip() for p in pages):
+            # stdlib fallback for environments without pypdfium2
+            pages = extract_pdf_pages(data)
+        if any(p.strip() for p in pages):
+            if any(not p.strip() for p in pages):
+                # mixed text + scanned pages: OCR fills only the gaps;
+                # if OCR is unavailable the text pages still index
+                try:
+                    ocr = ocr_pdf_pages(data)
+                    pages = [p if p.strip() else
+                             (ocr[i] if i < len(ocr) else "")
+                             for i, p in enumerate(pages)]
+                    return pages, "pdf+ocr"
+                except RuntimeError:
+                    pass
             return pages, "pdf"
         try:
-            pages = [p for p in ocr_pdf_pages(data) if p.strip()]
+            pages = ocr_pdf_pages(data)
         except RuntimeError as e:
             raise ValueError(str(e))
-        if not pages:
+        if not any(p.strip() for p in pages):
             raise ValueError("OCR found no text in this PDF")
         return pages, "pdf-ocr"
     if name.endswith(".csv"):
