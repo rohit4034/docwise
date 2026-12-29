@@ -30,6 +30,8 @@ class MailerTest(unittest.TestCase):
         req = call.call_args[0][0]
         self.assertTrue(req.full_url.endswith("/emails"))
         self.assertIn(b"a@b.com", req.data)
+        # Cloudflare 403s Python-urllib UA (error 1010) — regression guard
+        self.assertTrue(req.get_header("User-agent").startswith("Docwise/"))
 
     def test_create_user_sends_welcome_and_survives_failure(self):
         svc = Service(data_file=None)

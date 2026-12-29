@@ -10,6 +10,7 @@ from __future__ import annotations
 import html as _html
 import json
 import os
+import urllib.error
 import urllib.parse
 import urllib.request
 from typing import Optional
@@ -35,12 +36,17 @@ def send_email(to: str, subject: str, text: str,
         payload["html"] = html
     req = urllib.request.Request(
         BASE + "/emails", data=json.dumps(payload).encode(),
+        # Explicit UA required: Resend sits behind Cloudflare, which
+        # 403s (error 1010) the default Python-urllib user-agent.
         headers={"Authorization": f"Bearer {key}",
-                 "Content-Type": "application/json"})
+                 "Content-Type": "application/json",
+                 "User-Agent": "Docwise/1.0 (+https://docwise.shiptek.space)"})
     try:
         with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
             out = json.loads(r.read().decode() or "{}")
         return {"sent": True, "id": out.get("id")}
+    except urllib.error.HTTPError as exc:
+        return {"sent": False, "reason": f"HTTPError:{exc.code}"}
     except Exception as exc:  # never break account creation
         return {"sent": False, "reason": type(exc).__name__}
 
