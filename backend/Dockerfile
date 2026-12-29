@@ -1,8 +1,16 @@
 FROM python:3.12-slim
 WORKDIR /app
 COPY backend/requirements.txt .
-# CPU-only torch first (small wheel, no CUDA), then the rest.
-RUN pip install --no-cache-dir torch --index-url https://download.pytorch.org/whl/cpu \
+# CPU-only torch+torchvision first (small wheels, no CUDA), then the rest.
+# PINNED MATCHED PAIR: torchvision is a binary extension built against one
+# exact torch release. Unpinned, torch resolves to the newest CPU build
+# (2.16.0+cpu) while python-doctr pulls torchvision from PyPI (0.29.2, built
+# for torch 2.14) -> "operator torchvision::nms does not exist" at import.
+# torchvision 0.29.0 declares torch==2.14.0 exactly, so install both from
+# the PyTorch CPU index; requirements.txt repeats the pins so the second
+# pip run cannot upgrade either one.
+RUN pip install --no-cache-dir torch==2.14.0+cpu torchvision==0.29.0+cpu \
+      --index-url https://download.pytorch.org/whl/cpu \
  && pip install --no-cache-dir -r requirements.txt
 # Bake the embedding model into the image (~133 MB) so first request
 # is not a download and the container works offline. Override the
