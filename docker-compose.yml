@@ -17,6 +17,8 @@ services:
       #   postgresql://docwise:<password>@db:5432/docwise
       - DATABASE_URL=${DATABASE_URL:-}
       - DOCWISE_OCR=${DOCWISE_OCR:-auto}
+      - NIM_DECISION_MODEL=${NIM_DECISION_MODEL:-nvidia/nemotron-3.5-decision-8b}
+      - DOCWISE_DECISION=${DOCWISE_DECISION:-on}
     volumes:
       - docwise-data:/data
     expose: ["8000"]

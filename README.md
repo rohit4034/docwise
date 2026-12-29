@@ -375,3 +375,29 @@ repo; `.env.example` carries names and placeholders only.
   pages; generative answers pass the same citation verification and
   unsupported sentences drop — by design, some true-but-uncitable
   answers will abstain.
+
+## Decision/grader layer — Nemotron 3.5 Decision 8B
+
+`src/docwise/decision.py` wires NVIDIA's decision model
+(`nvidia/nemotron-3.5-decision-8b`, `POST /v1/systemone`, same
+`NVIDIA_API_KEY`) as an advisory grader. It is not a chat model: it
+takes evidence (`state`) plus named yes/no (`noul`) questions with
+true/false criteria and returns P(yes) per question — one pass, no
+generated text to parse.
+
+Three uses, all advisory and logged (`decision_log`, agreement rate
+on the eval dashboard):
+
+- **Citation judge** — per cited sentence: is the claim, including
+  every number, supported by the cited excerpt?
+- **Abstention decision** — should the system have abstained?
+- **Viewer intent** — P(high intent) per viewer, batched, shown next
+  to the deterministic intent score.
+
+Deterministic citation verification stays authoritative: shown
+sentences pass token-overlap + number checks regardless of the
+model's opinion, and disagreements are logged for calibration
+against human labels before the model ever gates anything. No key,
+`DOCWISE_DECISION=off`, timeout or API error → deterministic fallback
+values marked `deterministic_fallback`. `/health` reports
+`decision_available` + `decision_model`.

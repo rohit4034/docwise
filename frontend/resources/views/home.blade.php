@@ -144,9 +144,9 @@
       @endif
 
       @if(!empty($signals[$d['doc_id']]))
-        <div class="tablewrap"><table><tr><th>Viewer</th><th>Views</th><th>Seconds</th><th>Forwards</th><th>Intent</th></tr>
+        <div class="tablewrap"><table><tr><th>Viewer</th><th>Views</th><th>Seconds</th><th>Forwards</th><th>Intent</th><th>Decision P(high intent)</th></tr>
         @foreach($signals[$d['doc_id']] as $s)
-          <tr><td>{{ $s['viewer'] }}</td><td>{{ $s['views'] }}</td><td>{{ $s['seconds'] }}</td><td>{{ $s['forwards'] }}</td><td>{{ $s['intent_score'] }}</td></tr>
+          <tr><td>{{ $s['viewer'] }}</td><td>{{ $s['views'] }}</td><td>{{ $s['seconds'] }}</td><td>{{ $s['forwards'] }}</td><td>{{ $s['intent_score'] }}</td><td>{{ isset($s['decision']['prob']) ? round($s['decision']['prob'] * 100) . '%' : '—' }}</td></tr>
         @endforeach</table></div>
       @endif
     </div></div>
@@ -172,6 +172,7 @@
     @else
       <p class="answer">{{ $answer['answer'] ?? '' }}</p>
       <div>@foreach($answer['citations'] ?? [] as $c)<span class="badge">{{ $c['title'] }} · p.{{ $c['page'] }}@if($c['section']) · {{ $c['section'] }}@endif</span>@endforeach</div>
+      @if(isset($answer['decision']['citations'][0]['prob']))<p class="meta">Decision judge (advisory): citation support {{ round($answer['decision']['citations'][0]['prob'] * 100) }}% · deterministic verification remains authoritative.</p>@endif
     @endif
   @endif
 </div>

@@ -16,7 +16,7 @@ import time
 from collections import Counter
 from typing import Optional
 
-from . import auth, embeddings, extractors, mailer, nim, platform as plat
+from . import auth, decision, embeddings, extractors, mailer, nim, platform as plat
 from .answer import ask as extractive_ask, verify_citation
 from .core import Chunk, Document, Store, approx_tokens, cosine, embed, tokens
 
@@ -38,6 +38,9 @@ class Service:
         self.question_log = []
         self.page_views = []
         self.webhook_log = []
+        self.decision_log = []  # advisory grader output, for calibration
+        self._decision_cache = {}
+        self._intent_cache = {}
         self._webhook_sender = None
         if data_file and os.path.exists(data_file):
             self._load()
@@ -65,6 +68,7 @@ class Service:
             "usage": self.usage, "question_log": self.question_log[-1000:],
             "page_views": self.page_views[-2000:],
             "webhook_log": self.webhook_log[-200:],
+            "decision_log": self.decision_log[-1000:],
         }
         tmp = self.data_file + ".tmp"
         with open(tmp, "w") as f:
@@ -97,6 +101,7 @@ class Service:
         self.question_log = data.get("question_log", [])
         self.page_views = data.get("page_views", [])
         self.webhook_log = data.get("webhook_log", [])
+        self.decision_log = data.get("decision_log", [])
         self._reembed_stale()
 
     def _reembed_stale(self):
@@ -238,6 +243,7 @@ class Service:
             result = extractive_ask(self.store, tenant, question, doc_id=doc_id,
                                     allowed_doc_ids=allowed_doc_ids)
             result["engine"] = "extractive"
+        result["decision"] = self._judge(tenant, question, result)
         result["latency_ms"] = round((time.time() - t0) * 1000, 1)
         self.question_log.append(
             {"tenant": tenant, "doc_id": doc_id or "",
@@ -284,6 +290,37 @@ class Service:
         return {"question": question, "abstained": False,
                 "answer": " ".join(chosen), "citations": citations,
                 "cached": False, "engine": "nim-llm-verified"}
+
+    def _judge(self, tenant, question, result) -> dict:
+        """Nemotron Decision advisory layer: citation judge +
+        abstention decision, logged for calibration. Deterministic
+        verification in answer.py remains authoritative; this never
+        changes the answer shown. Falls back deterministically when
+        the model/key is unavailable."""
+        citations = result.get("citations") or []
+        by_id = {c.chunk_id: c
+                 for c in self.store.chunks.get(tenant, [])}
+        chunk_texts = [by_id[c["chunk_id"]].text
+                       if c.get("chunk_id") in by_id else ""
+                       for c in citations]
+        cache_key = (tenant, question.strip().lower(),
+                     result.get("answer") or "")
+        if cache_key not in self._decision_cache:
+            self._decision_cache[cache_key] = decision.judge_answer(
+                question, result.get("answer"),
+                bool(result.get("abstained")), citations, chunk_texts)
+        verdict = self._decision_cache[cache_key]
+        self.decision_log.append(
+            {"ts": time.time(), "tenant": tenant, "kind": "answer",
+             "question": question,
+             "abstained": bool(result.get("abstained")),
+             "source": verdict["source"],
+             "should_abstain_prob":
+                 verdict["should_abstain"]["prob"],
+             "citation_probs":
+                 [c["prob"] for c in verdict["citations"]],
+             "agrees_with_system": verdict["agrees_with_system"]})
+        return verdict
 
     # ------------------------------------------------ share/signals
     def share(self, tenant: str, doc_id: str, viewer_email: str = "",
@@ -338,10 +375,21 @@ class Service:
         return result
 
     def signals(self, tenant: str, doc_id: str) -> list:
-        return self.store.viewer_signals(tenant, doc_id)
+        sig = self.store.viewer_signals(tenant, doc_id)
+        doc = self.get_doc(tenant, doc_id)
+        key = (tenant, doc_id, tuple(
+            (x["viewer"], x["views"], round(x["seconds"], 1),
+             x["forwards"]) for x in sig))
+        if key not in self._intent_cache:
+            self._intent_cache[key] = decision.judge_intent(
+                sig, doc.title if doc else "")
+        return [{**x, "decision": j}
+                for x, j in zip(sig, self._intent_cache[key])]
 
     def stats(self) -> dict:
         return {"nim_available": nim.available(),
+                "decision_available": decision.available(),
+                "decision_model": decision.MODEL,
                 "embedding_backend": embeddings.backend_name(),
                 "tenants": len(self.store.docs),
                 "documents": sum(len(d) for d in self.store.docs.values()),
@@ -434,8 +482,11 @@ class Service:
                 sig = []
             signals[d["doc_id"]] = sig
             for a in plat.intent_alerts(sig):
+                match = next((s for s in sig
+                              if s["viewer"] == a["viewer"]), {})
                 alerts.append({**a, "doc_id": d["doc_id"],
-                               "title": d["title"]})
+                               "title": d["title"],
+                               "decision": match.get("decision")})
         log = [q for q in self.question_log if q["tenant"] == tenant
                and (not q["doc_id"] or q["doc_id"] in doc_ids)]
         return {
@@ -532,7 +583,15 @@ class Service:
         m.pop("failures", None)
         return {"metrics": m, "embedding_backend":
                 embeddings.backend_name(),
-                "nim_available": nim.available()}
+                "nim_available": nim.available(),
+                "decision_available": decision.available(),
+                "decision_model": decision.MODEL,
+                "decision_log_entries": len(self.decision_log),
+                "decision_agreement_rate": (
+                    round(sum(1 for e in self.decision_log
+                              if e.get("agrees_with_system"))
+                          / len(self.decision_log), 3)
+                    if self.decision_log else None)}
 
 
     # ------------------------------------------------ auth / RBAC
