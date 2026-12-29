@@ -30,6 +30,9 @@ class Service:
         self.data_file = data_file
         self.users = {}      # id -> user dict (password hashed)
         self.sessions = {}   # token_hash -> {user_id, expires}
+        # token_hash -> {user_id, purpose: verify|reset, expires}
+        self.auth_tokens = {}
+        self._auth_attempts = {}  # rate-limit buckets, in-memory only
         self.rooms = {}      # id -> {id,tenant,name,owner_id,created_at}
         self.audit = []      # [{ts,tenant,actor,action,ref}]
         self.api_keys = {}   # key_hash -> {id,user_id,tenant,role,name,revoked}
@@ -63,6 +66,7 @@ class Service:
             "views": self.store.views,
             "users": self.users,
             "sessions": self.sessions,
+            "auth_tokens": self.auth_tokens,
             "rooms": self.rooms, "audit": self.audit[-1000:],
             "api_keys": self.api_keys, "webhooks": self.webhooks,
             "usage": self.usage, "question_log": self.question_log[-1000:],
@@ -93,6 +97,7 @@ class Service:
         self.store.views = data.get("views", [])
         self.users = data.get("users", {})
         self.sessions = data.get("sessions", {})
+        self.auth_tokens = data.get("auth_tokens", {})
         self.rooms = data.get("rooms", {})
         self.audit = data.get("audit", [])
         self.api_keys = data.get("api_keys", {})
@@ -387,7 +392,8 @@ class Service:
                 for x, j in zip(sig, self._intent_cache[key])]
 
     def stats(self) -> dict:
-        return {"nim_available": nim.available(),
+        return {"mailer_available": mailer.available(),
+                "nim_available": nim.available(),
                 "decision_available": decision.available(),
                 "decision_model": decision.MODEL,
                 "embedding_backend": embeddings.backend_name(),
@@ -604,6 +610,7 @@ class Service:
         existing = self._user_by_email(email)
         if existing:
             existing["role"] = "super_admin"
+            existing["email_verified"] = True
             if not auth.verify_password(password, existing["password_hash"]):
                 existing["password_hash"] = auth.hash_password(password)
         else:
@@ -619,22 +626,26 @@ class Service:
                 return u
         return None
 
-    def _create_user(self, email, password, role, tenant="demo"):
+    def _create_user(self, email, password, role, tenant="demo",
+                     name="", email_verified=True):
         import hashlib as _h
+        email = email.strip().lower()
         uid = _h.sha256(email.encode()).hexdigest()[:12]
-        u = {"id": uid, "email": email.strip().lower(), "role": role,
+        u = {"id": uid, "email": email, "role": role, "name": name,
+             "email_verified": email_verified,
              "tenant": tenant, "password_hash": auth.hash_password(password)}
         self.users[uid] = u
         return u
 
-    def create_user(self, email, password, role, tenant="demo"):
+    def create_user(self, email, password, role, tenant="demo", name=""):
         if role not in auth.ROLES:
             raise ValueError("unknown role")
         if not email or "@" not in email or len(password or "") < 8:
             raise ValueError("valid email and password (8+ chars) required")
         if self._user_by_email(email):
             raise ValueError("user already exists")
-        u = self._create_user(email, password, role, tenant)
+        # Admin-created accounts are verified by construction.
+        u = self._create_user(email, password, role, tenant, name=name)
         self._save()
         out = auth.public_user(u)
         # Welcome email via Resend; failure never breaks creation.
@@ -642,11 +653,162 @@ class Service:
             u["email"], role)
         return out
 
+    # ------------------------------------------------ self-serve signup
+    _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+    VERIFY_TTL = 24 * 3600
+    RESET_TTL = 3600
+    _SIGNUP_MSG = ("Check your email to verify your Docwise account. "
+                   "If an account already exists for this email, "
+                   "we've sent guidance there instead.")
+
+    def _rate_check(self, kind, email, client_ip=""):
+        """Per-IP and per-email attempt caps for public auth endpoints.
+        Raises PermissionError when exceeded. Limits are env-tunable:
+        DOCWISE_AUTH_RATE_LIMIT_IP / _EMAIL per DOCWISE_AUTH_RATE_WINDOW
+        seconds (defaults 10 / 3 per hour, per kind)."""
+        window = float(os.environ.get("DOCWISE_AUTH_RATE_WINDOW", "3600"))
+        limits = []
+        if client_ip:
+            limits.append((f"{kind}|ip|{client_ip}",
+                           int(os.environ.get(
+                               "DOCWISE_AUTH_RATE_LIMIT_IP", "10"))))
+        if email:
+            limits.append((f"{kind}|email|{email}",
+                           int(os.environ.get(
+                               "DOCWISE_AUTH_RATE_LIMIT_EMAIL", "3"))))
+        now = time.time()
+        for key, limit in limits:
+            hits = [t for t in self._auth_attempts.get(key, [])
+                    if now - t < window]
+            self._auth_attempts[key] = hits
+            if len(hits) >= limit:
+                raise PermissionError(
+                    "too many attempts — please try again later")
+        for key, _ in limits:
+            self._auth_attempts[key].append(now)
+
+    def _issue_auth_token(self, user, purpose, ttl):
+        # One live token per user+purpose; issuing revokes the old one.
+        self.auth_tokens = {
+            k: v for k, v in self.auth_tokens.items()
+            if not (v["user_id"] == user["id"]
+                    and v["purpose"] == purpose)}
+        token = auth.new_session_token()
+        self.auth_tokens[auth.token_hash(token)] = {
+            "user_id": user["id"], "purpose": purpose,
+            "expires": time.time() + ttl, "created_at": time.time()}
+        self._save()
+        return token
+
+    def _consume_auth_token(self, token, purpose):
+        rec = self.auth_tokens.get(auth.token_hash(token or ""))
+        if not rec or rec["purpose"] != purpose:
+            raise ValueError("invalid or expired link")
+        del self.auth_tokens[auth.token_hash(token)]
+        if rec["expires"] < time.time():
+            self._save()
+            raise ValueError("invalid or expired link")
+        user = self.users.get(rec["user_id"])
+        if not user:
+            self._save()
+            raise ValueError("invalid or expired link")
+        return user
+
+    def register(self, name, email, password, client_ip=""):
+        """Self-serve signup: role=user in its own tenant, login blocked
+        until the emailed verification link is used. The response is
+        identical whether the email is new or already registered, so
+        signup cannot be used to enumerate accounts."""
+        name = (name or "").strip()
+        email = (email or "").strip().lower()
+        if not name or len(name) > 120:
+            raise ValueError("your name is required")
+        if not self._EMAIL_RE.match(email) or len(email) > 254:
+            raise ValueError("a valid email is required")
+        if not 8 <= len(password or "") <= 256:
+            raise ValueError("password must be at least 8 characters")
+        self._rate_check("signup", email, client_ip)
+        existing = self._user_by_email(email)
+        if existing:
+            auth.hash_password(password)  # equalise timing with create
+            if not existing.get("email_verified", True) and \
+                    existing["role"] in ("viewer", "user"):
+                token = self._issue_auth_token(
+                    existing, "verify", self.VERIFY_TTL)
+                mailer.send_verification_email(
+                    email, existing.get("name", ""), token)
+            else:
+                mailer.send_account_exists_email(email)
+            return {"ok": True, "message": self._SIGNUP_MSG}
+        import hashlib as _h
+        uid = _h.sha256(email.encode()).hexdigest()[:12]
+        u = self._create_user(email, password, "user",
+                              tenant=f"user-{uid}", name=name,
+                              email_verified=False)
+        self._audit(u["tenant"], u["id"], "user.registered", u["id"])
+        token = self._issue_auth_token(u, "verify", self.VERIFY_TTL)
+        mailer.send_verification_email(email, name, token)
+        return {"ok": True, "message": self._SIGNUP_MSG}
+
+    def verify_email(self, token):
+        u = self._consume_auth_token(token, "verify")
+        u["email_verified"] = True
+        self._audit(u.get("tenant", "demo"), u["id"],
+                    "user.email_verified", u["id"])
+        self._save()
+        return {"ok": True, "user": auth.public_user(u)}
+
+    def resend_verification(self, email, client_ip=""):
+        email = (email or "").strip().lower()
+        self._rate_check("resend", email, client_ip)
+        u = self._user_by_email(email)
+        if u and not u.get("email_verified", True) and \
+                u["role"] in ("viewer", "user"):
+            token = self._issue_auth_token(u, "verify", self.VERIFY_TTL)
+            mailer.send_verification_email(
+                email, u.get("name", ""), token)
+        return {"ok": True, "message":
+                "If that account still needs verification, a new "
+                "link is on its way."}
+
+    def request_password_reset(self, email, client_ip=""):
+        email = (email or "").strip().lower()
+        self._rate_check("reset", email, client_ip)
+        u = self._user_by_email(email)
+        if u:
+            token = self._issue_auth_token(u, "reset", self.RESET_TTL)
+            mailer.send_password_reset_email(
+                email, u.get("name", ""), token)
+        return {"ok": True, "message":
+                "If an account exists for that email, a password "
+                "reset link is on its way."}
+
+    def reset_password(self, token, password):
+        if not 8 <= len(password or "") <= 256:
+            raise ValueError("password must be at least 8 characters")
+        u = self._consume_auth_token(token, "reset")
+        u["password_hash"] = auth.hash_password(password)
+        # Using the emailed link also proves email ownership.
+        u["email_verified"] = True
+        self.sessions = {k: v for k, v in self.sessions.items()
+                         if v["user_id"] != u["id"]}
+        self._audit(u.get("tenant", "demo"), u["id"],
+                    "user.password_reset", u["id"])
+        self._save()
+        return {"ok": True}
+
     def authenticate(self, email, password):
         u = self._user_by_email(email)
         if not u or not auth.verify_password(password or "",
                                              u["password_hash"]):
             return None
+        # Revealed only after a correct password, so this leaks nothing
+        # to anyone who does not already hold the credentials.
+        if not u.get("email_verified", True) and \
+                u["role"] in ("viewer", "user"):
+            raise PermissionError(
+                "email_not_verified: please verify your email using "
+                "the link we sent, then log in")
         token = auth.new_session_token()
         self.sessions[auth.token_hash(token)] = {
             "user_id": u["id"], "expires": auth.session_expiry()}
@@ -690,5 +852,7 @@ class Service:
         del self.users[user_id]
         self.sessions = {k: v for k, v in self.sessions.items()
                          if v["user_id"] != user_id}
+        self.auth_tokens = {k: v for k, v in self.auth_tokens.items()
+                            if v["user_id"] != user_id}
         self._save()
         return {"deleted": user_id}

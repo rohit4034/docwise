@@ -153,6 +153,77 @@ class TestAPI(unittest.TestCase):
     def test_bad_share_token_404(self):
         self.assertEqual(client.get("/api/shared/nope").status_code, 404)
 
+    def test_signup_verify_login_flow(self):
+        from unittest import mock
+        from docwise import mailer
+        captured = {}
+        with mock.patch.object(
+                mailer, "send_verification_email",
+                side_effect=lambda e, n, t: captured.update(token=t)
+                or {"sent": True}):
+            r = client.post("/api/auth/register", json={
+                "name": "Signup User", "email": "signup@test.local",
+                "password": "password-1"})
+        self.assertEqual(r.status_code, 200)
+        # login blocked until verified
+        r = client.post("/api/auth/login", json={
+            "email": "signup@test.local", "password": "password-1"})
+        self.assertEqual(r.status_code, 403)
+        self.assertIn("email_not_verified", r.json()["detail"])
+        r = client.post("/api/auth/verify-email",
+                        json={"token": captured["token"]})
+        self.assertEqual(r.status_code, 200)
+        self.assertTrue(r.json()["user"]["email_verified"])
+        self.assertEqual(r.json()["user"]["name"], "Signup User")
+        headers = _login("signup@test.local", "password-1")
+        # own tenant: sees none of the super admin's documents
+        self.assertEqual(client.get("/api/docs", headers=headers).json(),
+                         [])
+
+    def test_signup_duplicate_generic_and_validation(self):
+        from unittest import mock
+        from docwise import mailer
+        with mock.patch.object(mailer, "send_verification_email",
+                               return_value={"sent": True}):
+            first = client.post("/api/auth/register", json={
+                "name": "Dup", "email": "dup@test.local",
+                "password": "password-1"})
+        with mock.patch.object(mailer, "send_verification_email",
+                               return_value={"sent": True}):
+            dup = client.post("/api/auth/register", json={
+                "name": "Copy", "email": "dup@test.local",
+                "password": "password-1"})
+        self.assertEqual(dup.status_code, 200)
+        self.assertEqual(first.json(), dup.json())
+        bad = client.post("/api/auth/register", json={
+            "name": "X", "email": "nope", "password": "password-1"})
+        self.assertEqual(bad.status_code, 422)
+
+    def test_forgot_and_reset_password_endpoints(self):
+        from unittest import mock
+        from docwise import mailer
+        captured = {}
+        client.post("/api/users", json={"email": "reset@test.local",
+                    "password": "password-1", "role": "user"}, headers=H)
+        with mock.patch.object(
+                mailer, "send_password_reset_email",
+                side_effect=lambda e, n, t: captured.update(token=t)
+                or {"sent": True}):
+            r = client.post("/api/auth/forgot-password",
+                            json={"email": "reset@test.local"})
+        self.assertEqual(r.status_code, 200)
+        # unknown email gets the identical generic answer
+        ghost = client.post("/api/auth/forgot-password",
+                            json={"email": "ghost@test.local"})
+        self.assertEqual(r.json(), ghost.json())
+        r = client.post("/api/auth/reset-password", json={
+            "token": captured["token"], "password": "password-2"})
+        self.assertEqual(r.status_code, 200)
+        _login("reset@test.local", "password-2")
+        bad = client.post("/api/auth/reset-password", json={
+            "token": captured["token"], "password": "password-3"})
+        self.assertEqual(bad.status_code, 400)
+
 
 if __name__ == "__main__":
     unittest.main()

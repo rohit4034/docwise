@@ -7,8 +7,10 @@ Network/API failure likewise never breaks user creation.
 """
 from __future__ import annotations
 
+import html as _html
 import json
 import os
+import urllib.parse
 import urllib.request
 from typing import Optional
 
@@ -43,9 +45,68 @@ def send_email(to: str, subject: str, text: str,
         return {"sent": False, "reason": type(exc).__name__}
 
 
+def _app_url() -> str:
+    return os.environ.get("DOCWISE_APP_URL",
+                          "https://docwise.shiptek.space").rstrip("/")
+
+
+def send_verification_email(email: str, name: str, token: str) -> dict:
+    link = (f"{_app_url()}/verify-email?"
+            f"{urllib.parse.urlencode({'token': token})}")
+    greeting = f"Hi {name}," if name else "Hi,"
+    subject = "Verify your Docwise account"
+    text = (f"{greeting}\n\nWelcome to Docwise. Confirm this email "
+            f"address to activate your account:\n\n{link}\n\n"
+            "The link expires in 24 hours. If you did not create a "
+            "Docwise account, ignore this email.\n\n— Docwise")
+    html = (f"<p>{_html.escape(greeting)}</p><p>Welcome to Docwise. "
+            f"Confirm this email address to activate your account:</p>"
+            f"<p><a href=\"{_html.escape(link, quote=True)}\">"
+            f"Verify my email</a></p><p>The link expires in 24 hours. "
+            f"If you did not create a Docwise account, ignore this "
+            f"email.</p><p>— Docwise</p>")
+    return send_email(email, subject, text, html)
+
+
+def send_password_reset_email(email: str, name: str, token: str) -> dict:
+    link = (f"{_app_url()}/reset-password?"
+            f"{urllib.parse.urlencode({'token': token})}")
+    greeting = f"Hi {name}," if name else "Hi,"
+    subject = "Reset your Docwise password"
+    text = (f"{greeting}\n\nReset your Docwise password here:\n\n"
+            f"{link}\n\nThe link expires in 1 hour. If you did not "
+            "request this, ignore this email — your password is "
+            "unchanged.\n\n— Docwise")
+    html = (f"<p>{_html.escape(greeting)}</p><p>Reset your Docwise "
+            f"password here:</p><p><a href=\""
+            f"{_html.escape(link, quote=True)}\">Reset my password</a>"
+            f"</p><p>The link expires in 1 hour. If you did not "
+            f"request this, ignore this email — your password is "
+            f"unchanged.</p><p>— Docwise</p>")
+    return send_email(email, subject, text, html)
+
+
+def send_account_exists_email(email: str) -> dict:
+    """Sent when someone signs up with an already-registered email, so
+    the signup response can stay identical either way (no enumeration
+    leak) while the real owner still gets useful guidance."""
+    subject = "You already have a Docwise account"
+    text = (f"Hi,\n\nSomeone tried to create a Docwise account with "
+            f"this email address, but an account already exists.\n\n"
+            f"Log in: {_app_url()}/login\n"
+            f"Forgot your password? {_app_url()}/forgot-password\n\n"
+            "If this was not you, ignore this email.\n\n— Docwise")
+    html = (f"<p>Hi,</p><p>Someone tried to create a Docwise account "
+            f"with this email address, but an account already exists."
+            f"</p><p><a href=\"{_app_url()}/login\">Log in</a> · "
+            f"<a href=\"{_app_url()}/forgot-password\">Forgot your "
+            f"password?</a></p><p>If this was not you, ignore this "
+            f"email.</p><p>— Docwise</p>")
+    return send_email(email, subject, text, html)
+
+
 def send_account_created(email: str, role: str) -> dict:
-    app_url = os.environ.get("DOCWISE_APP_URL",
-                             "https://docwise.shiptek.space")
+    app_url = _app_url()
     subject = "Welcome to Docwise — your account is ready"
     text = (f"Hi,\n\nYour Docwise account ({email}, role: {role}) "
             f"has been created.\n\nLog in: {app_url}/login\n\n"
@@ -53,7 +114,8 @@ def send_account_created(email: str, role: str) -> dict:
             "questions answered with verified page citations.\n\n"
             "— Docwise")
     html = (f"<p>Hi,</p><p>Your Docwise account "
-            f"(<strong>{email}</strong>, role: {role}) has been "
+            f"(<strong>{_html.escape(email)}</strong>, role: {role}) "
+            f"has been "
             f"created.</p><p><a href=\"{app_url}/login\">Log in to "
             f"Docwise</a></p><p>Upload a deck or report, share it, "
             f"and viewers can ask questions answered with verified "

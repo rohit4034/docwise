@@ -401,3 +401,23 @@ against human labels before the model ever gates anything. No key,
 `DOCWISE_DECISION=off`, timeout or API error → deterministic fallback
 values marked `deterministic_fallback`. `/health` reports
 `decision_available` + `decision_model`.
+
+## Self-serve signup + email verification
+
+`/signup` (name/email/password) creates a `user` account in its own
+tenant (`user-<id>`), so new accounts see none of anyone else's
+documents. Login is blocked until the Resend verification link
+(`RESEND_FROM_EMAIL`, default `Docwise <noreply@shiptek.space>`) is
+clicked; tokens are stored only as SHA-256 hashes, expire in 24h,
+are single-use, and issuing a new one revokes the old. Resend
+verification and password reset (1h tokens, sessions invalidated on
+reset) live on the login page. Signup/resend/reset responses are
+identical whether or not the email is registered — no account
+enumeration — and all three are rate-limited per IP and per email
+(`DOCWISE_AUTH_RATE_LIMIT_IP`/`_EMAIL` per
+`DOCWISE_AUTH_RATE_WINDOW` seconds, defaults 10/3 per hour). The
+Laravel frontend forwards the visitor IP (`X-Forwarded-For`) since
+the API is internal-only. Admin-created accounts and the super user
+are verified by construction. Requires `RESEND_API_KEY` in the API
+env for the emails to actually send (`/health` reports
+`mailer_available`).

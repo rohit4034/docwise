@@ -3,7 +3,12 @@
 <section class="hero">
   <h1>Documents that answer for themselves.</h1>
   <p>Upload a deck, report or data room. Viewers ask questions and get answers with verified page citations — unsupported claims are dropped, never invented. You see who is actually engaged.</p>
-  <a class="btn" href="{{ ($user ?? null) ? '/app' : '/login' }}">{{ ($user ?? null) ? 'Open your documents' : 'Log in to upload' }}</a>
+  @if($user ?? null)
+    <a class="btn" href="/app">Open your documents</a>
+  @else
+    <a class="btn" href="/signup">Create free account</a>
+    <a class="btn ghost" href="/login">Log in</a>
+  @endif
   <div class="stats">
     <div><b>1.00</b><span class="meta">citation correctness (eval set)</span></div>
     <div><b>4/4</b><span class="meta">unanswerable questions abstained</span></div>
@@ -28,6 +33,6 @@
 <div class="card">
   <h2>Trust, measured</h2>
   <p class="meta">Citation verification drops any sentence that does not resolve to the same tenant's chunk with its numbers present. A hand-labelled eval set — including unanswerable and cross-tenant bait questions — gates every change: accuracy 1.00, citation coverage 1.00, abstention 4/4 on the current set. Costs and latency are tracked per document and per question.</p>
-  <a class="btn" href="{{ ($user ?? null) ? '/app' : '/login' }}">Try it with your document</a>
+  <a class="btn" href="{{ ($user ?? null) ? '/app' : '/signup' }}">Try it with your document</a>
 </div>
 @endsection

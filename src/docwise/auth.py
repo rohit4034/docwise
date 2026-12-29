@@ -68,5 +68,9 @@ def session_expiry() -> float:
 
 def public_user(u: dict) -> dict:
     return {"id": u["id"], "email": u["email"], "role": u["role"],
+            "name": u.get("name", ""),
+            # Accounts created before self-serve signup (admin-created,
+            # super user) have no flag and count as verified.
+            "email_verified": bool(u.get("email_verified", True)),
             "tenant": u.get("tenant", "demo"),
             "permissions": sorted(PERMISSIONS.get(u["role"], set()))}

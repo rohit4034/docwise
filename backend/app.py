@@ -11,7 +11,7 @@ import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
-from fastapi import FastAPI, Header, HTTPException, UploadFile
+from fastapi import FastAPI, Header, HTTPException, Request, UploadFile
 from pydantic import BaseModel
 
 from docwise import auth
@@ -35,6 +35,35 @@ class AskIn(BaseModel):
 class LoginIn(BaseModel):
     email: str
     password: str
+
+
+class RegisterIn(BaseModel):
+    name: str
+    email: str
+    password: str
+
+
+class TokenIn(BaseModel):
+    token: str
+
+
+class EmailIn(BaseModel):
+    email: str
+
+
+class ResetIn(BaseModel):
+    token: str
+    password: str
+
+
+def client_ip(request: Request) -> str:
+    # The Laravel frontend forwards the real visitor IP; the API itself
+    # is not publicly exposed (compose expose only), so trusting the
+    # forwarded header from the web container is safe here.
+    fwd = request.headers.get("x-forwarded-for", "")
+    if fwd:
+        return fwd.split(",")[0].strip()
+    return request.client.host if request.client else ""
 
 
 class UserIn(BaseModel):
@@ -82,9 +111,57 @@ def health():
 
 
 # ------------------------------------------------------------- auth
+@app.post("/api/auth/register")
+def register(body: RegisterIn, request: Request):
+    try:
+        return svc.register(body.name, body.email, body.password,
+                            client_ip=client_ip(request))
+    except PermissionError as e:
+        raise HTTPException(429, str(e))
+    except ValueError as e:
+        raise HTTPException(422, str(e))
+
+
+@app.post("/api/auth/verify-email")
+def verify_email(body: TokenIn):
+    try:
+        return svc.verify_email(body.token)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/auth/resend-verification")
+def resend_verification(body: EmailIn, request: Request):
+    try:
+        return svc.resend_verification(body.email,
+                                       client_ip=client_ip(request))
+    except PermissionError as e:
+        raise HTTPException(429, str(e))
+
+
+@app.post("/api/auth/forgot-password")
+def forgot_password(body: EmailIn, request: Request):
+    try:
+        return svc.request_password_reset(body.email,
+                                          client_ip=client_ip(request))
+    except PermissionError as e:
+        raise HTTPException(429, str(e))
+
+
+@app.post("/api/auth/reset-password")
+def reset_password(body: ResetIn):
+    try:
+        return svc.reset_password(body.token, body.password)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
 @app.post("/api/auth/login")
 def login(body: LoginIn):
-    result = svc.authenticate(body.email, body.password)
+    try:
+        result = svc.authenticate(body.email, body.password)
+    except PermissionError as e:
+        raise HTTPException(403, str(e))
     if not result:
         raise HTTPException(401, "invalid email or password")
     return result

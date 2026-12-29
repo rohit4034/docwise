@@ -118,11 +118,137 @@ class DocwiseController extends Controller
             return back()->with('error', 'Could not reach the Docwise API. Try again.')->withInput();
         }
         if ($res->failed()) {
-            return back()->with('error', $res->json('detail') ?? 'Invalid email or password.')->withInput();
+            $detail = $res->json('detail') ?? 'Invalid email or password.';
+            if (str_starts_with($detail, 'email_not_verified:')) {
+                $detail = 'Please verify your email first — use the link we sent, or resend it below.';
+            }
+            return back()->with('error', $detail)->withInput($r->only('email'));
         }
         $r->session()->put('token', $res->json('token'));
         $r->session()->put('user', $res->json('user'));
         return redirect('/app');
+    }
+
+    /** POST to a public auth endpoint, forwarding the visitor IP so the
+     *  API can rate-limit per visitor, not per web container. */
+    private function authPost(Request $r, string $path, array $payload)
+    {
+        return Http::timeout(15)
+            ->withHeaders(['X-Forwarded-For' => $r->ip() ?? ''])
+            ->post($this->api.$path, $payload);
+    }
+
+    public function signupForm(Request $r)
+    {
+        if ($this->token($r)) return redirect('/app');
+        return view('signup');
+    }
+
+    public function signup(Request $r)
+    {
+        $r->validate([
+            'name' => 'required|string|max:120',
+            'email' => 'required|email|max:254',
+            'password' => 'required|string|min:8|max:256|confirmed',
+        ]);
+        try {
+            $res = $this->authPost($r, '/api/auth/register', [
+                'name' => trim($r->input('name')),
+                'email' => trim($r->input('email')),
+                'password' => $r->input('password'),
+            ]);
+        } catch (\Throwable) {
+            return back()->with('error', 'Could not reach the Docwise API. Try again.')
+                ->withInput($r->only(['name', 'email']));
+        }
+        if ($res->failed()) {
+            return back()->with('error', $res->json('detail') ?? 'Sign up failed. Try again.')
+                ->withInput($r->only(['name', 'email']));
+        }
+        // Identical message whether the email is new or already
+        // registered — the API deliberately does not distinguish.
+        return redirect('/login')->with('success',
+            $res->json('message') ?? 'Check your email to verify your account.');
+    }
+
+    public function verifyEmail(Request $r)
+    {
+        $token = (string) $r->query('token', '');
+        if ($token === '') return redirect('/login')->with('error', 'That verification link is invalid or expired.');
+        try {
+            $res = $this->authPost($r, '/api/auth/verify-email', ['token' => $token]);
+        } catch (\Throwable) {
+            return redirect('/login')->with('error', 'Could not reach the Docwise API. Try the link again.');
+        }
+        if ($res->failed()) {
+            return redirect('/login')->with('error',
+                'That verification link is invalid or expired. Log in to request a new one, or use “Resend verification” below.');
+        }
+        return redirect('/login')->with('success', 'Email verified — log in to open your documents.');
+    }
+
+    public function resendVerification(Request $r)
+    {
+        $r->validate(['email' => 'required|email|max:254']);
+        try {
+            $res = $this->authPost($r, '/api/auth/resend-verification',
+                ['email' => trim($r->input('email'))]);
+        } catch (\Throwable) {
+            return back()->with('error', 'Could not reach the Docwise API. Try again.')->withInput();
+        }
+        if ($res->failed()) {
+            return back()->with('error', $res->json('detail') ?? 'Could not resend. Try again.')->withInput();
+        }
+        return redirect('/login')->with('success',
+            $res->json('message') ?? 'If that account still needs verification, a new link is on its way.');
+    }
+
+    public function forgotPasswordForm(Request $r)
+    {
+        if ($this->token($r)) return redirect('/app');
+        return view('forgot-password');
+    }
+
+    public function forgotPassword(Request $r)
+    {
+        $r->validate(['email' => 'required|email|max:254']);
+        try {
+            $res = $this->authPost($r, '/api/auth/forgot-password',
+                ['email' => trim($r->input('email'))]);
+        } catch (\Throwable) {
+            return back()->with('error', 'Could not reach the Docwise API. Try again.')->withInput();
+        }
+        if ($res->failed()) {
+            return back()->with('error', $res->json('detail') ?? 'Could not send the reset link.')->withInput();
+        }
+        return redirect('/login')->with('success',
+            $res->json('message') ?? 'If an account exists for that email, a reset link is on its way.');
+    }
+
+    public function resetPasswordForm(Request $r)
+    {
+        return view('reset-password', ['token' => (string) $r->query('token', '')]);
+    }
+
+    public function resetPassword(Request $r)
+    {
+        $r->validate([
+            'token' => 'required|string',
+            'password' => 'required|string|min:8|max:256|confirmed',
+        ]);
+        try {
+            $res = $this->authPost($r, '/api/auth/reset-password', [
+                'token' => $r->input('token'),
+                'password' => $r->input('password'),
+            ]);
+        } catch (\Throwable) {
+            return back()->with('error', 'Could not reach the Docwise API. Try again.');
+        }
+        if ($res->failed()) {
+            return redirect('/forgot-password')->with('error',
+                'That reset link is invalid or expired. Request a new one.');
+        }
+        return redirect('/login')->with('success', 'Password updated — log in with your new password.');
     }
 
     public function logout(Request $r)

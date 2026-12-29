@@ -78,10 +78,10 @@ footer{color:var(--muted);font-size:13.5px;padding:30px 20px;max-width:920px;mar
       @if(in_array('users.manage', $user['permissions'] ?? []))<a href="/admin/users">Users</a>@endif
       <form method="POST" action="/logout" style="display:inline">@csrf<button class="ghost" type="submit">Log out</button></form>
     @else
-      <a href="/login">Log in</a><a class="btn" href="/login">Upload a document</a>
+      <a href="/login">Log in</a><a class="btn" href="/signup">Create account</a>
     @endif
   @else
-    <a href="/login">Log in</a>
+    <a href="/login">Log in</a><a class="btn" href="/signup">Create account</a>
   @endisset
 </nav>
 <div class="wrap">
