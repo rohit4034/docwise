@@ -161,7 +161,9 @@
   <form method="POST" action="/ask">
     @csrf
     <select name="doc_id" id="askDoc"><option value="">All my documents</option>
-      @foreach($docs as $d)@if(($d['status'] ?? 'ready') === 'ready')<option value="{{ $d['doc_id'] }}">{{ $d['title'] }}</option>@endif@endforeach
+      @foreach($docs as $d)
+        @if(($d['status'] ?? 'ready') === 'ready')<option value="{{ $d['doc_id'] }}">{{ $d['title'] }}</option>@endif
+      @endforeach
     </select>
     <input type="text" name="question" id="askQuestion" placeholder="How much are we raising, and what is revenue?" required>
     <button type="submit">Ask</button>

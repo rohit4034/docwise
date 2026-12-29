@@ -253,6 +253,22 @@ class TestFrontendProxyAndCsp(unittest.TestCase):
                              "Middleware", "SecurityHeaders.php")
         self.assertIn("form-action 'self'", headers)
 
+    def test_no_glued_blade_directives(self):
+        # Blade does not compile a directive glued to the previous
+        # one ("@endif@endforeach" leaves @endforeach literal),
+        # which made /app a 500 after login (live, 29 Dec 2026).
+        import glob
+        import re
+        views = os.path.join(os.path.dirname(__file__), "..",
+                             "frontend", "resources", "views")
+        glued = re.compile(
+            r"@(endif|endforeach|endforelse|endisset|endempty|else)@")
+        for path in glob.glob(os.path.join(views, "**", "*.blade.php"),
+                              recursive=True):
+            with open(path) as f:
+                self.assertIsNone(glued.search(f.read()),
+                                  f"glued Blade directive in {path}")
+
 
 if __name__ == "__main__":
     unittest.main()
