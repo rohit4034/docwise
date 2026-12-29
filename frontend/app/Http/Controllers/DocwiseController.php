@@ -16,12 +16,20 @@ class DocwiseController extends Controller
 
     public function home(Request $r)
     {
-        $docs = Http::withHeaders(['X-Tenant-Key' => $this->tenant($r)])
-            ->get($this->api.'/api/docs')->json() ?? [];
+        try {
+            $docs = Http::timeout(5)->withHeaders(['X-Tenant-Key' => $this->tenant($r)])
+                ->get($this->api.'/api/docs')->json() ?? [];
+        } catch (\Throwable) {
+            $docs = [];
+        }
         $signals = [];
         foreach ($docs as $d) {
-            $signals[$d['doc_id']] = Http::withHeaders(['X-Tenant-Key' => $this->tenant($r)])
-                ->get($this->api.'/api/docs/'.$d['doc_id'].'/signals')->json() ?? [];
+            try {
+                $signals[$d['doc_id']] = Http::timeout(5)->withHeaders(['X-Tenant-Key' => $this->tenant($r)])
+                    ->get($this->api.'/api/docs/'.$d['doc_id'].'/signals')->json() ?? [];
+            } catch (\Throwable) {
+                $signals[$d['doc_id']] = [];
+            }
         }
         return view('home', ['docs' => $docs, 'signals' => $signals,
                              'answer' => session('answer'), 'share' => session('share')]);
