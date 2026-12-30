@@ -6,15 +6,19 @@ services:
     # Secrets that must not sit in the Dokploy env tab (DATABASE_URL,
     # POSTGRES_PASSWORD, DOCWISE_SUPERADMIN_PASSWORD) are generated
     # server-side into the host env file below (chmod 600, never in
-    # git). Local dev uses ./.env instead (see .env.example). Later
-    # files win, so the server file overrides any local placeholder.
+    # git). IMPORTANT: Dokploy runs compose inside its own container,
+    # so a host absolute path in env_file does not exist there and is
+    # silently skipped (required: false) — that took Docwise down on
+    # 2026-12-31. Bind-mount sources are resolved by the Docker
+    # daemon on the HOST, so the file is mounted at
+    # /run/secrets/docwise.env and backend/entrypoint.py loads it.
+    # env_file ./.env (Dokploy env tab / local dev) still applies.
     # NOTE: `environment:` entries below override env_file values, so
-    # variables owned by the env file must NOT be repeated there.
+    # variables owned by the secrets file must NOT be repeated there.
     env_file:
       - path: .env
         required: false
-      - path: /home/opc/projects/docwise/.deploy/dokploy.env
-        required: false
+    entrypoint: ["python", "backend/entrypoint.py"]
     environment:
       - DOCWISE_DATA=/data/docwise.json
       - DOCWISE_SUPERADMIN_EMAIL=${DOCWISE_SUPERADMIN_EMAIL:-rohitkhatri404@gmail.com}
@@ -28,6 +32,8 @@ services:
       - DOCWISE_DECISION_GATE=${DOCWISE_DECISION_GATE:-off}
     volumes:
       - docwise-data:/data
+      # Host bind mount (daemon-resolved); see comment above.
+      - /home/opc/projects/docwise/.deploy/dokploy.env:/run/secrets/docwise.env:ro
     expose: ["8000"]
     depends_on:
       db:
@@ -60,13 +66,15 @@ services:
     env_file:
       - path: .env
         required: false
-      - path: /home/opc/projects/docwise/.deploy/dokploy.env
-        required: false
     environment:
       - POSTGRES_DB=${POSTGRES_DB:-docwise}
       - POSTGRES_USER=${POSTGRES_USER:-docwise}
+      # Single-value file split server-side from dokploy.env;
+      # host bind mount, daemon-resolved (see api comment).
+      - POSTGRES_PASSWORD_FILE=/run/secrets/postgres_password
     volumes:
       - docwise-pgdata:/var/lib/postgresql/data
+      - /home/opc/projects/docwise/.deploy/secrets/postgres_password:/run/secrets/postgres_password:ro
     expose: ["5432"]
     # Uncomment for local debugging only; never expose publicly.
     # ports: ["127.0.0.1:5432:5432"]
