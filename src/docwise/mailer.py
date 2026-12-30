@@ -7,8 +7,12 @@ Network/API failure likewise never breaks user creation.
 """
 from __future__ import annotations
 
+import hashlib
 import html as _html
 import json
+import re
+import threading
+import time
 import logging
 import os
 import urllib.error
@@ -19,7 +23,43 @@ from typing import Optional
 log = logging.getLogger("docwise.mailer")
 
 BASE = os.environ.get("RESEND_BASE_URL", "https://api.resend.com")
-TIMEOUT = float(os.environ.get("RESEND_TIMEOUT", "10"))
+
+
+def _timeout() -> float:
+    """Sane send timeout: default 10s, clamped 1-30s, and a malformed
+    RESEND_TIMEOUT must never crash import (that would take the API
+    down over an email setting)."""
+    try:
+        return min(30.0, max(1.0, float(
+            os.environ.get("RESEND_TIMEOUT", "10"))))
+    except (TypeError, ValueError):
+        return 10.0
+
+
+TIMEOUT = _timeout()
+
+
+def key_fingerprint(key=None) -> str:
+    """First 8 hex chars of sha256(RESEND_API_KEY), or "unset".
+    Lets logs//health prove WHICH key is effective (compare with a
+    server-side fingerprint of the .env key) without ever exposing
+    the key itself."""
+    key = os.environ.get("RESEND_API_KEY") if key is None else key
+    if not key:
+        return "unset"
+    return hashlib.sha256(key.encode()).hexdigest()[:8]
+
+
+def _sanitize(detail, key=None) -> str:
+    """Make an upstream error string safe to log / surface in
+    /health: strip the API key and any Bearer token if echoed back,
+    collapse whitespace, cap length."""
+    text = str(detail or "")
+    if key:
+        text = text.replace(key, "[redacted]")
+    text = re.sub(r"Bearer\s+\S+", "Bearer [redacted]", text)
+    text = re.sub(r"re_[A-Za-z0-9_\-]{8,}", "[redacted]", text)
+    return " ".join(text.split())[:200]
 
 
 def available() -> bool:
@@ -30,7 +70,9 @@ def available() -> bool:
 # Last send outcome, so /health can show a broken mailer (e.g. a
 # rejected API key in the container env) instead of mailer_available
 # merely proving env vars exist. Reason strings never contain secrets.
-_last = {"ok": None, "reason": None, "ts": None}
+_last = {"ok": None, "reason": None, "ts": None,
+         "key_fingerprint": None, "id": None, "delivery": None,
+         "delivery_ts": None}
 
 
 def last_status() -> dict:
@@ -38,10 +80,71 @@ def last_status() -> dict:
 
 
 def _record(result: dict) -> dict:
-    import time
     _last.update(ok=bool(result.get("sent")),
-                 reason=result.get("reason"), ts=time.time())
+                 reason=result.get("reason"), ts=time.time(),
+                 key_fingerprint=key_fingerprint(),
+                 id=result.get("id"), delivery=None,
+                 delivery_ts=None)
     return result
+
+
+# Resend accepting a send (HTTP 200 + id) is NOT delivery: mail can
+# still bounce, be suppressed, or be dropped downstream - exactly
+# the 31 Dec 2026 symptom (mailer_last_ok=true, nothing in Gmail).
+# So capture the message id and, when RESEND_DELIVERY_CHECK=on,
+# poll GET /emails/{id} in a daemon thread and record last_event
+# (delivered / bounced / complained / delivery_delayed / sent ...)
+# in last_status + logs. Never blocks or breaks the send path.
+_TERMINAL_EVENTS = {"delivered", "bounced", "complained",
+                    "suppressed", "failed", "opened", "clicked"}
+
+
+def check_delivery(message_id: str) -> dict:
+    """One delivery-status lookup for a Resend message id."""
+    key = os.environ.get("RESEND_API_KEY")
+    if not key or not message_id:
+        return {"id": message_id, "delivery": None,
+                "reason": "not_configured"}
+    req = urllib.request.Request(
+        BASE + "/emails/" + urllib.parse.quote(str(message_id)),
+        headers={"Authorization": f"Bearer {key}",
+                 "User-Agent": "Docwise/1.0 (+https://docwise.shiptek.space)"})
+    try:
+        with urllib.request.urlopen(req, timeout=_timeout()) as r:
+            out = json.loads(r.read().decode() or "{}")
+    except Exception as exc:
+        detail = _sanitize(getattr(exc, "reason", "") or str(exc), key)
+        log.warning("delivery check failed id=%s: %s:%s",
+                    message_id, type(exc).__name__, detail)
+        return {"id": message_id, "delivery": None,
+                "reason": type(exc).__name__}
+    event = out.get("last_event") or out.get("status")
+    if _last.get("id") == message_id:
+        _last.update(delivery=event, delivery_ts=time.time())
+    log.info("delivery status id=%s last_event=%s to=%s",
+             message_id, event, out.get("to"))
+    return {"id": message_id, "delivery": event,
+            "to": out.get("to"), "created_at": out.get("created_at")}
+
+
+def _watch_delivery(message_id: str, delays=(5, 15, 30)):
+    for delay in delays:
+        time.sleep(delay)
+        event = check_delivery(message_id).get("delivery")
+        if event in _TERMINAL_EVENTS:
+            return
+    log.warning("delivery still unconfirmed id=%s last_event=%s",
+                message_id, _last.get("delivery"))
+
+
+def _maybe_watch_delivery(message_id) -> None:
+    if not message_id:
+        return
+    if os.environ.get("RESEND_DELIVERY_CHECK", "").lower() not in (
+            "1", "on", "true", "yes"):
+        return
+    threading.Thread(target=_watch_delivery, args=(message_id,),
+                     daemon=True, name="docwise-mail-delivery").start()
 
 
 def send_email(to: str, subject: str, text: str,
@@ -67,26 +170,33 @@ def send_email(to: str, subject: str, text: str,
     try:
         with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
             out = json.loads(r.read().decode() or "{}")
-        log.info("mail sent to %s (%s) id=%s", to, subject,
-                 out.get("id"))
-        return _record({"sent": True, "id": out.get("id")})
+        log.info("mail sent to %s (%s) id=%s key_fp=%s", to, subject,
+                 out.get("id"), key_fingerprint(key))
+        result = _record({"sent": True, "id": out.get("id")})
+        _maybe_watch_delivery(out.get("id"))
+        return result
     except urllib.error.HTTPError as exc:
         # Surface Resend's error name/message — discarding the body
         # made live failures invisible (only a generic UI message).
-        detail = ""
+        name = message = ""
         try:
             body = json.loads(exc.read().decode() or "{}")
-            detail = body.get("name") or body.get("message") or ""
+            name = _sanitize(body.get("name"), key)
+            message = _sanitize(body.get("message"), key)
         except Exception:
             pass
+        detail = ":".join(x for x in (name, message) if x)
         reason = f"HTTPError:{exc.code}" + (f":{detail}" if detail
                                             else "")
-        log.warning("mail FAILED to %s (%s): %s", to, subject, reason)
+        log.warning("mail FAILED to %s (%s): %s key_fp=%s from=%s",
+                    to, subject, reason, key_fingerprint(key), sender)
         return _record({"sent": False, "reason": reason})
     except Exception as exc:  # never break account creation
-        log.warning("mail FAILED to %s (%s): %s", to, subject,
-                    type(exc).__name__)
-        return _record({"sent": False, "reason": type(exc).__name__})
+        detail = _sanitize(getattr(exc, "reason", "") or str(exc), key)
+        reason = type(exc).__name__ + (f":{detail}" if detail else "")
+        log.warning("mail FAILED to %s (%s): %s key_fp=%s from=%s",
+                    to, subject, reason, key_fingerprint(key), sender)
+        return _record({"sent": False, "reason": reason})
 
 
 def _app_url() -> str:

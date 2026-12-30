@@ -23,8 +23,22 @@ services:
       - DOCWISE_DATA=/data/docwise.json
       - DOCWISE_SUPERADMIN_EMAIL=${DOCWISE_SUPERADMIN_EMAIL:-rohitkhatri404@gmail.com}
       - NVIDIA_API_KEY=${NVIDIA_API_KEY:-}
-      - RESEND_API_KEY=${RESEND_API_KEY:-}
+      # RESEND_API_KEY is intentionally NOT here: `environment:`
+      # overrides env_file, and the value routed through here from
+      # the Dokploy env tab is the one whose sends never arrived
+      # (30-31 Dec 2026), while the server .env key delivered a
+      # diagnostic in <15s. The working key is seeded server-side
+      # into .deploy/dokploy.env (mounted /run/secrets/docwise.env)
+      # and backend/entrypoint.py makes that file win. See
+      # docs/EMAIL.md. Do not re-add this line.
+      # NVIDIA_API_KEY stays on the Dokploy route for now: it is
+      # verified working there (decision grader answering live
+      # 30 Dec) and there is no evidence the server .env copy is
+      # the same/newer key, so moving it risks a working path.
       - RESEND_FROM_EMAIL=${RESEND_FROM_EMAIL:-Docwise <noreply@shiptek.space>}
+      # Poll Resend for last_event after each send (daemon thread,
+      # non-blocking): API-accepted != delivered (31 Dec 2026).
+      - RESEND_DELIVERY_CHECK=${RESEND_DELIVERY_CHECK:-on}
       - DOCWISE_APP_URL=${DOCWISE_APP_URL:-https://docwise.shiptek.space}
       - DOCWISE_OCR=${DOCWISE_OCR:-auto}
       - NIM_DECISION_MODEL=${NIM_DECISION_MODEL:-nvidia/nemotron-3.5-decision-8b}
