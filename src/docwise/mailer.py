@@ -27,6 +27,23 @@ def available() -> bool:
                 and os.environ.get("RESEND_FROM_EMAIL"))
 
 
+# Last send outcome, so /health can show a broken mailer (e.g. a
+# rejected API key in the container env) instead of mailer_available
+# merely proving env vars exist. Reason strings never contain secrets.
+_last = {"ok": None, "reason": None, "ts": None}
+
+
+def last_status() -> dict:
+    return dict(_last)
+
+
+def _record(result: dict) -> dict:
+    import time
+    _last.update(ok=bool(result.get("sent")),
+                 reason=result.get("reason"), ts=time.time())
+    return result
+
+
 def send_email(to: str, subject: str, text: str,
                html: Optional[str] = None) -> dict:
     key = os.environ.get("RESEND_API_KEY")
@@ -35,7 +52,7 @@ def send_email(to: str, subject: str, text: str,
         log.warning("mail not sent to %s (%s): not_configured "
                     "(RESEND_API_KEY set=%s, RESEND_FROM_EMAIL set=%s)",
                     to, subject, bool(key), bool(sender))
-        return {"sent": False, "reason": "not_configured"}
+        return _record({"sent": False, "reason": "not_configured"})
     payload = {"from": sender, "to": [to], "subject": subject,
                "text": text}
     if html:
@@ -52,7 +69,7 @@ def send_email(to: str, subject: str, text: str,
             out = json.loads(r.read().decode() or "{}")
         log.info("mail sent to %s (%s) id=%s", to, subject,
                  out.get("id"))
-        return {"sent": True, "id": out.get("id")}
+        return _record({"sent": True, "id": out.get("id")})
     except urllib.error.HTTPError as exc:
         # Surface Resend's error name/message — discarding the body
         # made live failures invisible (only a generic UI message).
@@ -65,11 +82,11 @@ def send_email(to: str, subject: str, text: str,
         reason = f"HTTPError:{exc.code}" + (f":{detail}" if detail
                                             else "")
         log.warning("mail FAILED to %s (%s): %s", to, subject, reason)
-        return {"sent": False, "reason": reason}
+        return _record({"sent": False, "reason": reason})
     except Exception as exc:  # never break account creation
         log.warning("mail FAILED to %s (%s): %s", to, subject,
                     type(exc).__name__)
-        return {"sent": False, "reason": type(exc).__name__}
+        return _record({"sent": False, "reason": type(exc).__name__})
 
 
 def _app_url() -> str:

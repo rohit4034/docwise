@@ -10,26 +10,42 @@ ones. The model proposes, verification disposes.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
+import threading
 import time
 from collections import Counter
 from typing import Optional
 
 from . import auth, decision, embeddings, extractors, mailer, nim, platform as plat
 from . import security
+from .pgstore import PgStore
 from .answer import (ask as extractive_ask, entity_ok, numeric_ok,
                      question_entities, verify_citation)
 from .core import Chunk, Document, Store, approx_tokens, cosine, embed, tokens
 
 DATA_FILE = os.environ.get("DOCWISE_DATA", "/data/docwise.json")
+log = logging.getLogger("docwise.service")
 
 
 class Service:
-    def __init__(self, data_file: Optional[str] = None):
-        self.store = Store(embed_passages=embeddings.embed_passages,
-                           embed_query=embeddings.embed_query)
+    def __init__(self, data_file: Optional[str] = None,
+                 database_url: Optional[str] = None):
+        # DATABASE_URL set => Postgres+pgvector is the durable store;
+        # unset/empty => JSON file, exactly as before. Passing
+        # database_url="" forces JSON even if the env is set (tests,
+        # migration source loading, rollback).
+        url = (database_url if database_url is not None
+               else os.environ.get("DATABASE_URL", "")).strip()
+        self.pg = PgStore(url) if url else None
+        self.store_backend = "postgres" if self.pg else "json"
+        self.store = Store(
+            embed_passages=embeddings.embed_passages,
+            embed_query=embeddings.embed_query,
+            vector_scorer=self.pg.vector_scores if self.pg else None)
         self.data_file = data_file
+        self._save_lock = threading.Lock()
         self.users = {}      # id -> user dict (password hashed)
         self.sessions = {}   # token_hash -> {user_id, expires}
         # token_hash -> {user_id, purpose: verify|reset, expires}
@@ -47,12 +63,33 @@ class Service:
         self._decision_cache = {}
         self._intent_cache = {}
         self._webhook_sender = None
-        if data_file and os.path.exists(data_file):
+        if self.pg is not None:
+            # Fail loudly if Postgres is configured but unreachable:
+            # silently falling back to JSON would fork the data.
+            self.pg.ensure_schema()
+            if self.pg.load(self):
+                self._reembed_stale()
+            elif data_file and os.path.exists(data_file):
+                # First cutover: import the live JSON store into the
+                # empty database. The JSON file is left untouched as
+                # the pre-migration backup / rollback source.
+                self._load()
+                self._save()
+        elif data_file and os.path.exists(data_file):
             self._load()
         self.seed_superadmin()
 
     # ------------------------------------------------ persistence
     def _save(self):
+        # Serialise saves (async indexing thread + request threads):
+        # an older snapshot must never overwrite a newer one.
+        with self._save_lock:
+            self._save_locked()
+
+    def _save_locked(self):
+        if self.pg is not None:
+            self.pg.save(self)
+            return
         if not self.data_file:
             return
         os.makedirs(os.path.dirname(self.data_file) or ".", exist_ok=True)
@@ -475,12 +512,17 @@ class Service:
 
     def stats(self) -> dict:
         return {"mailer_available": mailer.available(),
+                "mailer_last_ok": mailer.last_status()["ok"],
+                "mailer_last_reason": mailer.last_status()["reason"],
                 "nim_available": nim.available(),
                 "decision_available": decision.available(),
                 "decision_model": decision.MODEL,
                 "embedding_backend": embeddings.backend_name(),
+                "store": self.store_backend,
                 "tenants": len(self.store.docs),
+                "users": len(self.users),
                 "documents": sum(len(d) for d in self.store.docs.values()),
+                "chunks": sum(len(c) for c in self.store.chunks.values()),
                 "costs": self.store.costs.summary()}
 
 
@@ -842,6 +884,34 @@ class Service:
             raise ValueError("invalid or expired link")
         return user
 
+
+    _MAIL_FAIL_MSG = ("We couldn't send email just now — email "
+                      "delivery is failing on our side. Please try "
+                      "again in a few minutes.")
+
+    def _mail_response(self, ok_message, send_result=None):
+        """Uniform auth-email response. A failed send must not hide
+        behind "check your email" (live incident 30 Dec: container
+        Resend key rejected, signup mail silently never arrived),
+        and the response must not enumerate accounts: the failure
+        state depends only on mailer health, which is the same for
+        new, existing and unknown emails once a failure is known."""
+        # Only an attempted-and-failed send flips the response: using
+        # recent-failure state for unknown emails would make known
+        # vs unknown answers differ (enumeration) once the mailer
+        # recovers. Mailer health is still visible via /health
+        # (mailer_last_ok / mailer_last_reason).
+        failing = False
+        if send_result is not None and not send_result.get("sent"):
+            failing = True
+            log.warning("auth email send failed: %s",
+                        send_result.get("reason"))
+        if failing:
+            return {"ok": True, "email_delivery": "failing",
+                    "message": self._MAIL_FAIL_MSG}
+        return {"ok": True, "email_delivery": "ok",
+                "message": ok_message}
+
     def register(self, name, email, password, client_ip=""):
         """Self-serve signup: role=user in its own tenant, login blocked
         until the emailed verification link is used. The response is
@@ -863,11 +933,11 @@ class Service:
                     existing["role"] in ("viewer", "user"):
                 token = self._issue_auth_token(
                     existing, "verify", self.VERIFY_TTL)
-                mailer.send_verification_email(
+                result = mailer.send_verification_email(
                     email, existing.get("name", ""), token)
             else:
-                mailer.send_account_exists_email(email)
-            return {"ok": True, "message": self._SIGNUP_MSG}
+                result = mailer.send_account_exists_email(email)
+            return self._mail_response(self._SIGNUP_MSG, result)
         import secrets as _secrets
         uid = _secrets.token_hex(6)
         u = self._create_user(email, password, "user",
@@ -875,8 +945,8 @@ class Service:
                               email_verified=False, uid=uid)
         self._audit(u["tenant"], u["id"], "user.registered", u["id"])
         token = self._issue_auth_token(u, "verify", self.VERIFY_TTL)
-        mailer.send_verification_email(email, name, token)
-        return {"ok": True, "message": self._SIGNUP_MSG}
+        result = mailer.send_verification_email(email, name, token)
+        return self._mail_response(self._SIGNUP_MSG, result)
 
     def verify_email(self, token):
         u = self._consume_auth_token(token, "verify")
@@ -893,11 +963,14 @@ class Service:
         if u and not u.get("email_verified", True) and \
                 u["role"] in ("viewer", "user"):
             token = self._issue_auth_token(u, "verify", self.VERIFY_TTL)
-            mailer.send_verification_email(
+            result = mailer.send_verification_email(
                 email, u.get("name", ""), token)
-        return {"ok": True, "message":
+            return self._mail_response(
                 "If that account still needs verification, a new "
-                "link is on its way."}
+                "link is on its way.", result)
+        return self._mail_response(
+            "If that account still needs verification, a new "
+            "link is on its way.")
 
     def request_password_reset(self, email, client_ip=""):
         email = (email or "").strip().lower()
@@ -905,11 +978,14 @@ class Service:
         u = self._user_by_email(email)
         if u:
             token = self._issue_auth_token(u, "reset", self.RESET_TTL)
-            mailer.send_password_reset_email(
+            result = mailer.send_password_reset_email(
                 email, u.get("name", ""), token)
-        return {"ok": True, "message":
+            return self._mail_response(
                 "If an account exists for that email, a password "
-                "reset link is on its way."}
+                "reset link is on its way.", result)
+        return self._mail_response(
+            "If an account exists for that email, a password "
+            "reset link is on its way.")
 
     def reset_password(self, token, password):
         if not 8 <= len(password or "") <= 256:

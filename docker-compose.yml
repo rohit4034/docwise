@@ -3,19 +3,25 @@ services:
     build:
       context: .
       dockerfile: backend/Dockerfile
+    # Secrets that must not sit in the Dokploy env tab (DATABASE_URL,
+    # POSTGRES_PASSWORD, DOCWISE_SUPERADMIN_PASSWORD) are generated
+    # server-side into the host env file below (chmod 600, never in
+    # git). Local dev uses ./.env instead (see .env.example). Later
+    # files win, so the server file overrides any local placeholder.
+    # NOTE: `environment:` entries below override env_file values, so
+    # variables owned by the env file must NOT be repeated there.
+    env_file:
+      - path: .env
+        required: false
+      - path: /home/opc/projects/docwise/.deploy/dokploy.env
+        required: false
     environment:
       - DOCWISE_DATA=/data/docwise.json
       - DOCWISE_SUPERADMIN_EMAIL=${DOCWISE_SUPERADMIN_EMAIL:-rohitkhatri404@gmail.com}
-      - DOCWISE_SUPERADMIN_PASSWORD=${DOCWISE_SUPERADMIN_PASSWORD}
       - NVIDIA_API_KEY=${NVIDIA_API_KEY:-}
       - RESEND_API_KEY=${RESEND_API_KEY:-}
       - RESEND_FROM_EMAIL=${RESEND_FROM_EMAIL:-Docwise <noreply@shiptek.space>}
       - DOCWISE_APP_URL=${DOCWISE_APP_URL:-https://docwise.shiptek.space}
-      # v4: empty (default) = JSON store above, live behaviour unchanged.
-      # Set only during the deliberate Postgres cutover — see
-      # docs/POSTGRES_MIGRATION.md. Placeholder shape:
-      #   postgresql://docwise:<password>@db:5432/docwise
-      - DATABASE_URL=${DATABASE_URL:-}
       - DOCWISE_OCR=${DOCWISE_OCR:-auto}
       - NIM_DECISION_MODEL=${NIM_DECISION_MODEL:-nvidia/nemotron-3.5-decision-8b}
       - DOCWISE_DECISION=${DOCWISE_DECISION:-on}
@@ -23,6 +29,9 @@ services:
     volumes:
       - docwise-data:/data
     expose: ["8000"]
+    depends_on:
+      db:
+        condition: service_healthy
   web:
     build:
       context: ./frontend
@@ -38,17 +47,24 @@ services:
       - CACHE_STORE=file
     ports: ["8080:8080"]
     depends_on: [api]
-  # v4, OPTIONAL: Postgres + pgvector. Not started by plain
-  # `docker compose up`; only with `--profile postgres`. The api does
-  # not depend on it and keeps using the JSON store until DATABASE_URL
-  # is set at cutover (docs/POSTGRES_MIGRATION.md).
+  # Postgres + pgvector: the durable store when DATABASE_URL is set
+  # (server env file above). Internal network only — no published
+  # port. On first start with an empty database the api imports the
+  # existing JSON store from the docwise-data volume and leaves that
+  # file untouched as the rollback source. Unset DATABASE_URL (and
+  # restart api) to roll back to the JSON store.
+  # See docs/POSTGRES_MIGRATION.md.
   db:
     image: pgvector/pgvector:pg16
-    profiles: ["postgres"]
+    restart: unless-stopped
+    env_file:
+      - path: .env
+        required: false
+      - path: /home/opc/projects/docwise/.deploy/dokploy.env
+        required: false
     environment:
       - POSTGRES_DB=${POSTGRES_DB:-docwise}
       - POSTGRES_USER=${POSTGRES_USER:-docwise}
-      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-}
     volumes:
       - docwise-pgdata:/var/lib/postgresql/data
     expose: ["5432"]

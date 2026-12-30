@@ -221,11 +221,17 @@ class Store:
     """Tenant-keyed in-memory store. Production slot: Postgres + pgvector
     with tenant_id on every row and row-level security as a second wall."""
 
-    def __init__(self, embed_passages=None, embed_query=None) -> None:
+    def __init__(self, embed_passages=None, embed_query=None,
+                 vector_scorer=None) -> None:
         # Injectable embedding backend: embed_passages(texts)->vectors,
         # embed_query(text)->vector. Defaults to hashing vectors.
+        # vector_scorer(tenant_id, qvec, doc_id, allowed_doc_ids)
+        # -> {chunk_id: cosine} optionally computes vector scores in
+        # the database (pgvector); chunks it does not return fall back
+        # to in-Python cosine, so ranking is identical either way.
         self._embed_passages = embed_passages
         self._embed_query = embed_query
+        self.vector_scorer = vector_scorer
         self.docs: Dict[str, Dict[str, Document]] = defaultdict(dict)
         self.chunks: Dict[str, List[Chunk]] = defaultdict(list)
         self.cache: Dict[str, dict] = {}
@@ -301,9 +307,17 @@ class Store:
             df.update(set(c.term_freq))
         avg_len = sum(sum(c.term_freq.values()) for c in pool) / n or 1.0
 
+        db_scores = {}
+        if self.vector_scorer is not None:
+            try:
+                db_scores = self.vector_scorer(
+                    tenant_id, qvec, doc_id, allowed_doc_ids) or {}
+            except Exception:
+                db_scores = {}  # DB hiccup: Python cosine still answers
         scored = []
         for c in pool:
-            vec_score = max(0.0, cosine(qvec, c.vector))
+            vec_score = max(0.0, db_scores.get(
+                c.chunk_id, cosine(qvec, c.vector)))
             bm25 = 0.0
             dl = sum(c.term_freq.values()) or 1
             for t in qtoks:

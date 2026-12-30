@@ -33,7 +33,9 @@ async def security_headers(request, call_next):
     response.headers["Content-Security-Policy"] = \
         "default-src 'none'; frame-ancestors 'none'"
     return response
-svc = Service(os.environ.get("DOCWISE_DATA", "/data/docwise.json"))
+# DATABASE_URL set => Postgres+pgvector store; unset => JSON file.
+svc = Service(os.environ.get("DOCWISE_DATA", "/data/docwise.json"),
+              database_url=os.environ.get("DATABASE_URL", ""))
 
 
 class IngestIn(BaseModel):

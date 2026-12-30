@@ -2,8 +2,10 @@
 
 v4 adds OCR (docTR), data rooms, analytics, API keys, webhooks and
 usage metering on top of the v3 app — see "v4" at the bottom. The
-JSON store remains the live default; Postgres + pgvector is an
-optional, not-yet-cut-over migration (`docs/POSTGRES_MIGRATION.md`).
+Postgres + pgvector is the live store when `DATABASE_URL` is set
+(server deployment); the JSON file store remains the fallback when it
+is unset (local dev, tests, rollback) — see
+`docs/POSTGRES_MIGRATION.md`.
 
 A small but real exercise in the shape of a document-sharing AI product:
 customers share fundraising/acquisition documents, ask questions answered
@@ -19,7 +21,7 @@ open-source HuggingFace embeddings and optional NIM chat/rerank.
 
 ```bash
 python3 scripts/demo.py                       # cited Q&A, abstention, signals, evals
-PYTHONPATH=src:. python3 -m unittest discover -s tests -v   # 108 tests
+PYTHONPATH=src:. python3 -m unittest discover -s tests -v   # 126 tests
 PYTHONPATH=src python3 scripts/run_evals.py --gate           # eval regression gate (CI)
 PYTHONPATH=src DOCWISE_TOKEN=demo python3 -m docwise.mcp_server   # MCP over stdio
 ```
@@ -260,8 +262,8 @@ upload (PDF / text / xlsx / image)
      pages with little/no extractable text; openpyxl for sheets)
   -> chunk by structure (headings = sections, never cross a page)
   -> embed (HF bge-small-en-v1.5, CPU; hashing fallback)
-  -> store: JSON file (default, live) | Postgres + pgvector (optional
-     profile, migration in docs/POSTGRES_MIGRATION.md)
+  -> store: Postgres + pgvector (live, DATABASE_URL set; vector
+     cosine computed in DB) | JSON file fallback (DATABASE_URL unset)
   -> hybrid retrieval (vector cosine + BM25) -> rerank (NIM, fallback)
   -> cited answer -> citation verification -> abstain if unsupported
   -> side effects: viewer/usage events, analytics rollups,
@@ -375,17 +377,22 @@ is per key/session (`DOCWISE_RATE_LIMIT_PER_MINUTE`, default 120).
   (default 400). Usage is reporting, not enforcement — hard quotas
   are future work.
 
-### Storage: JSON default, Postgres optional
+### Storage: Postgres + pgvector live, JSON fallback
 
-Live storage is still the JSON file on the `docwise-data` volume —
-v4 does not change that, so deploys cannot break the running app.
-`docker-compose.yml` gains an opt-in `db` service (Postgres 16 +
-pgvector) behind `--profile postgres`, and the API takes a
-`DATABASE_URL` env var that is **empty by default**. Schema, RLS
-design, backfill and cutover/rollback steps:
-[`docs/POSTGRES_MIGRATION.md`](docs/POSTGRES_MIGRATION.md). Do not set
-`DATABASE_URL` in production until the backend reads it and the
-runbook has been followed with a backup.
+The backend reads `DATABASE_URL`: set, Postgres 16 + pgvector (the
+compose `db` service, internal network only, named volume) is the
+durable store — tenant-keyed tables for users/sessions/tokens,
+documents/chunks (embeddings in a `vector(384)` column, cosine
+computed in the DB), shares, rooms, audit, API keys, webhooks,
+usage, logs and the cost ledger. Unset, the JSON file store behaves
+exactly as before. On first start against an empty database the API
+imports the existing JSON store and leaves the file untouched as the
+rollback source; `scripts/migrate_json_to_postgres.py` does the same
+explicitly with a backup and count verification. Server secrets
+(`DATABASE_URL`, `POSTGRES_PASSWORD`, super-admin password) are
+generated server-side into a host env file referenced by compose —
+never in git or the Dokploy env tab. Schema, cutover and rollback:
+[`docs/POSTGRES_MIGRATION.md`](docs/POSTGRES_MIGRATION.md).
 
 ### Configuration (new in v4)
 
@@ -393,8 +400,8 @@ All optional; unset keeps current behaviour. See `.env.example`.
 
 | var | default | meaning |
 |---|---|---|
-| `DATABASE_URL` | empty | empty = JSON store; set only at Postgres cutover |
-| `POSTGRES_DB/USER/PASSWORD` | `docwise`/`docwise`/— | optional `postgres` profile only |
+| `DATABASE_URL` | empty | empty = JSON store; set = Postgres+pgvector store |
+| `POSTGRES_DB/USER/PASSWORD` | `docwise`/`docwise`/— | compose `db` service; password via server env file |
 | `DOCWISE_OCR` | `auto` | `auto` \| `off` \| `doctr` |
 | `DOCWISE_OCR_MIN_CHARS_PER_PAGE` | `40` | below this, a page is OCR'd |
 | `DOCWISE_OCR_DPI` | `200` | render DPI for OCR |
@@ -411,9 +418,12 @@ repo; `.env.example` carries names and placeholders only.
 
 ### Honest limits (v4)
 
-- **Postgres is designed, not live.** Schema + runbook exist; the
-  backend still reads/writes JSON, so concurrency, multi-replica and
-  corpus size limits of the JSON store all still apply until cutover.
+- **Postgres sync is full-state per save.** Writes are transactional
+  and vector search runs in the DB, but the service still loads state
+  into memory and syncs it back on each mutation (serialised by a
+  lock), so multi-replica API scaling still needs per-row writes.
+  One Postgres container on the same host is also a single point of
+  failure; scheduled `pg_dump` backups are the next ops step.
 - **OCR quality is docTR-on-CPU quality:** good on clean printed
   scans, weak on handwriting, dense tables, stamps and low-contrast
   copies; numbers can be misread, and citation verification checks

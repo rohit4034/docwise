@@ -12,7 +12,7 @@
   <div class="stats">
     <div><b>1.00</b><span class="meta">answer accuracy (74-question golden set)</span></div>
     <div><b>4/4</b><span class="meta">cross-tenant bait questions blocked</span></div>
-    <div><b>108</b><span class="meta">automated tests, incl. tenant isolation</span></div>
+    <div><b>126</b><span class="meta">automated tests, incl. tenant isolation</span></div>
   </div>
 </section>
 

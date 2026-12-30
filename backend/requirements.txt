@@ -1,6 +1,9 @@
 fastapi>=0.110
 uvicorn[standard]>=0.29
 python-multipart>=0.0.9
+# Postgres + pgvector store (used when DATABASE_URL is set; JSON
+# store remains the fallback when it is unset).
+psycopg[binary]>=3.2
 # Open-source embeddings (CPU). torch+torchvision are installed from the
 # PyTorch CPU index in backend/Dockerfile to avoid CUDA wheels. These pins
 # repeat that matched pair (torchvision 0.29.0 requires torch==2.14.0) so

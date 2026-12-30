@@ -193,5 +193,55 @@ class SignupTest(unittest.TestCase):
             reloaded.authenticate("p@example.com", "password-1"))
 
 
+class MailFailureVisibleTest(unittest.TestCase):
+    """30 Dec live incident: container Resend key rejected, signup
+    mail silently never arrived while UI said "check your email".
+    A failed send must surface a generic delivery-failure state on
+    register/resend/reset, uniformly (no account enumeration)."""
+
+    def setUp(self):
+        self.svc = Service(data_file=None)
+        fail = {"sent": False, "reason": "HTTPError:401:invalid_api_key"}
+        patchers = [
+            mock.patch.object(mailer, "send_verification_email",
+                              return_value=fail),
+            mock.patch.object(mailer, "send_password_reset_email",
+                              return_value=fail),
+            mock.patch.object(mailer, "send_account_exists_email",
+                              return_value=fail),
+        ]
+        for p in patchers:
+            p.start()
+            self.addCleanup(p.stop)
+
+    def test_register_surfaces_mail_failure(self):
+        out = self.svc.register("New", "fail@example.com",
+                                "password-1", client_ip="1.2.3.4")
+        self.assertEqual(out["email_delivery"], "failing")
+        self.assertIn("couldn't send email", out["message"])
+        self.assertNotIn("Check your email", out["message"])
+
+    def test_resend_and_reset_surface_mail_failure(self):
+        self.svc.register("New", "fail2@example.com", "password-1",
+                          client_ip="1.2.3.4")
+        out = self.svc.resend_verification("fail2@example.com",
+                                           client_ip="1.2.3.4")
+        self.assertEqual(out["email_delivery"], "failing")
+        out = self.svc.request_password_reset("fail2@example.com",
+                                              client_ip="1.2.3.4")
+        self.assertEqual(out["email_delivery"], "failing")
+
+    def test_mailer_last_status_recorded(self):
+        mailer._record({"sent": False,
+                        "reason": "HTTPError:401:invalid_api_key"})
+        status = mailer.last_status()
+        self.assertFalse(status["ok"])
+        self.assertIn("401", status["reason"])
+        stats = self.svc.stats()
+        self.assertFalse(stats["mailer_last_ok"])
+        self.assertIn("401", stats["mailer_last_reason"])
+        mailer._record({"sent": True, "id": "test"})  # reset global
+
+
 if __name__ == "__main__":
     unittest.main()
