@@ -10,6 +10,11 @@ RUN apt-get update \
  && curl -sS https://getcomposer.org/installer | php -- --install-dir=/usr/local/bin --filename=composer \
  && rm -rf /var/lib/apt/lists/*
 
+# PHP defaults (upload_max_filesize=2M, post_max_size=8M) reject real
+# documents before Laravel/backend limits (20MB/25MB) ever apply.
+RUN printf 'upload_max_filesize=25M\npost_max_size=26M\n' \
+      > "$PHP_INI_DIR/conf.d/uploads.ini"
+
 WORKDIR /app
 COPY . .
 RUN composer install --no-dev --no-interaction --prefer-dist --optimize-autoloader \
