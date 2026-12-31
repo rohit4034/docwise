@@ -188,7 +188,13 @@ def pdfium_text_pages(data: bytes) -> List[str]:
             try:
                 textpage = page.get_textpage()
                 try:
-                    pages.append(textpage.get_text_range() or "")
+                    # Normalise line endings / NBSP / soft hyphens so
+                    # line-aware chunking sees clean table rows.
+                    txt = (textpage.get_text_range() or "")
+                    pages.append(txt.replace("\r\n", "\n")
+                                 .replace("\r", "\n")
+                                 .replace("\xa0", " ")
+                                 .replace("\u00ad", ""))
                 finally:
                     textpage.close()
             except Exception:

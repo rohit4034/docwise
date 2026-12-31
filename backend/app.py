@@ -473,6 +473,105 @@ def evals(authorization: str = Header(default="")):
     return svc.eval_dashboard()
 
 
+# ---- eval review queue (self-learning harness, docs/EVAL_HARNESS.md)
+# Candidates mined from failures/abstentions/grader disagreements and
+# threshold-calibration proposals wait here for a human. Admin and
+# super_admin only. Approving a candidate runs verification first and
+# promotes to evals/golden_promoted.jsonl; approving a threshold
+# proposal is the only path that changes evals/thresholds.json. Every
+# decision is audit-logged (evals/audit_log.jsonl).
+class ReviewDecisionIn(BaseModel):
+    reason: str = ""
+    edits: dict = None
+
+
+def _review_queue():
+    from docwise.harness import ReviewQueue
+    return ReviewQueue()
+
+
+def _require_admin(user: dict):
+    if user["role"] not in ("admin", "super_admin"):
+        raise HTTPException(
+            403, "eval review queue is admin/super_admin only")
+
+
+@app.get("/api/evals/review")
+def evals_review(status: str = "",
+                 authorization: str = Header(default="")):
+    user = current_user(authorization)
+    _require_admin(user)
+    return _review_queue().list(status=status or None)
+
+
+@app.get("/api/evals/review/audit")
+def evals_review_audit(limit: int = 100,
+                       authorization: str = Header(default="")):
+    user = current_user(authorization)
+    _require_admin(user)
+    return {"audit": _review_queue().audit_log(limit)}
+
+
+@app.post("/api/evals/review/candidates/{cand_id}/approve")
+def evals_review_approve_candidate(cand_id: str, body: ReviewDecisionIn,
+                                   authorization: str = Header(default="")):
+    user = current_user(authorization)
+    _require_admin(user)
+    try:
+        return _review_queue().decide_candidate(
+            cand_id, approve=True, actor=user["email"],
+            reason=body.reason, edits=body.edits)
+    except KeyError as e:
+        raise HTTPException(404, str(e))
+    except ValueError as e:
+        raise HTTPException(409, str(e))
+
+
+@app.post("/api/evals/review/candidates/{cand_id}/reject")
+def evals_review_reject_candidate(cand_id: str, body: ReviewDecisionIn,
+                                  authorization: str = Header(default="")):
+    user = current_user(authorization)
+    _require_admin(user)
+    try:
+        return _review_queue().decide_candidate(
+            cand_id, approve=False, actor=user["email"],
+            reason=body.reason)
+    except KeyError as e:
+        raise HTTPException(404, str(e))
+    except ValueError as e:
+        raise HTTPException(409, str(e))
+
+
+@app.post("/api/evals/review/thresholds/{prop_id}/approve")
+def evals_review_approve_threshold(prop_id: str, body: ReviewDecisionIn,
+                                   authorization: str = Header(default="")):
+    user = current_user(authorization)
+    _require_admin(user)
+    try:
+        return _review_queue().decide_threshold(
+            prop_id, approve=True, actor=user["email"],
+            reason=body.reason)
+    except KeyError as e:
+        raise HTTPException(404, str(e))
+    except ValueError as e:
+        raise HTTPException(409, str(e))
+
+
+@app.post("/api/evals/review/thresholds/{prop_id}/reject")
+def evals_review_reject_threshold(prop_id: str, body: ReviewDecisionIn,
+                                  authorization: str = Header(default="")):
+    user = current_user(authorization)
+    _require_admin(user)
+    try:
+        return _review_queue().decide_threshold(
+            prop_id, approve=False, actor=user["email"],
+            reason=body.reason)
+    except KeyError as e:
+        raise HTTPException(404, str(e))
+    except ValueError as e:
+        raise HTTPException(409, str(e))
+
+
 @app.get("/api/audit")
 def audit(authorization: str = Header(default="")):
     user = current_user(authorization)

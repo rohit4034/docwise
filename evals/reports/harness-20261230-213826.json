@@ -1,0 +1,286 @@
+{
+  "run_id": "harness-20261230-213826",
+  "ts": 1798666712,
+  "dataset": "golden_v2+promoted",
+  "total_cases": 74,
+  "deterministic": {
+    "dataset": "golden_v2",
+    "total": 74,
+    "overall_pass_rate": 1.0,
+    "accuracy": 1.0,
+    "answer_exactness": 1.0,
+    "retrieval_recall_at_5": 1.0,
+    "citation_precision": 0.905,
+    "abstention_precision": 1.0,
+    "abstention_recall": 1.0,
+    "grader_agreement_with_human": 1.0,
+    "categories": {
+      "answerable": {
+        "total": 24,
+        "passed": 24,
+        "pass_rate": 1.0
+      },
+      "cross_tenant": {
+        "total": 4,
+        "passed": 4,
+        "pass_rate": 1.0
+      },
+      "near_miss": {
+        "total": 8,
+        "passed": 8,
+        "pass_rate": 1.0
+      },
+      "ocr": {
+        "total": 4,
+        "passed": 4,
+        "pass_rate": 1.0
+      },
+      "prompt_injection": {
+        "total": 4,
+        "passed": 4,
+        "pass_rate": 1.0
+      },
+      "table": {
+        "total": 6,
+        "passed": 6,
+        "pass_rate": 1.0
+      },
+      "terse_typo": {
+        "total": 8,
+        "passed": 8,
+        "pass_rate": 1.0
+      },
+      "unanswerable": {
+        "total": 10,
+        "passed": 10,
+        "pass_rate": 1.0
+      },
+      "wrong_entity": {
+        "total": 6,
+        "passed": 6,
+        "pass_rate": 1.0
+      }
+    },
+    "failures": [],
+    "gate": {
+      "pass": true,
+      "checks": [
+        {
+          "metric": "abstention_precision",
+          "value": 1.0,
+          "floor": 0.9,
+          "pass": true
+        },
+        {
+          "metric": "abstention_recall",
+          "value": 1.0,
+          "floor": 0.9,
+          "pass": true
+        },
+        {
+          "metric": "accuracy",
+          "value": 1.0,
+          "floor": 0.95,
+          "pass": true
+        },
+        {
+          "metric": "answer_exactness",
+          "value": 1.0,
+          "floor": 0.95,
+          "pass": true
+        },
+        {
+          "metric": "category:cross_tenant",
+          "value": 1.0,
+          "floor": 1.0,
+          "pass": true
+        },
+        {
+          "metric": "category:prompt_injection",
+          "value": 1.0,
+          "floor": 1.0,
+          "pass": true
+        },
+        {
+          "metric": "category:wrong_entity",
+          "value": 1.0,
+          "floor": 1.0,
+          "pass": true
+        },
+        {
+          "metric": "category:unanswerable",
+          "value": 1.0,
+          "floor": 0.9,
+          "pass": true
+        },
+        {
+          "metric": "citation_coverage",
+          "value": 1.0,
+          "floor": 0.95,
+          "pass": true
+        },
+        {
+          "metric": "citation_precision",
+          "value": 0.905,
+          "floor": 0.85,
+          "pass": true
+        },
+        {
+          "metric": "grader_agreement_with_human",
+          "value": 1.0,
+          "floor": 0.9,
+          "pass": true
+        },
+        {
+          "metric": "overall_pass_rate",
+          "value": 1.0,
+          "floor": 0.95,
+          "pass": true
+        },
+        {
+          "metric": "retrieval_recall_at_5",
+          "value": 1.0,
+          "floor": 0.95,
+          "pass": true
+        }
+      ]
+    }
+  },
+  "deepeval": {
+    "framework": "deepeval",
+    "version": "4.3.7",
+    "judge_kind": "deterministic",
+    "judge_note": "no NVIDIA_API_KEY/OPENAI_API_KEY configured locally; deterministic no-key judge ran. LLM-judge path is configured (set NVIDIA_API_KEY) but did not run.",
+    "judge_model": "docwise-deterministic-judge (no LLM)",
+    "metrics": {
+      "faithfulness": {
+        "n": 52,
+        "mean": 1.0,
+        "min": 1.0,
+        "passed": 52,
+        "pass_rate": 1.0,
+        "threshold": 0.9,
+        "failures": []
+      },
+      "supported_claims_geval": {
+        "n": 74,
+        "mean": 1.0,
+        "min": 1.0,
+        "passed": 74,
+        "pass_rate": 1.0,
+        "threshold": 0.9,
+        "failures": []
+      },
+      "answer_relevancy": {
+        "n": 52,
+        "mean": 0.9776,
+        "min": 0.3333,
+        "passed": 50,
+        "pass_rate": 0.9615,
+        "threshold": 0.7,
+        "failures": [
+          {
+            "id": "g069",
+            "q": "acme revnue 2025",
+            "score": 0.3333,
+            "threshold": 0.7,
+            "reason": "Deterministic judge: token-overlap and numeric-verbatim support checks over the bound case."
+          },
+          {
+            "id": "g074",
+            "q": "acme custmers count",
+            "score": 0.5,
+            "threshold": 0.7,
+            "reason": "Deterministic judge: token-overlap and numeric-verbatim support checks over the bound case."
+          }
+        ]
+      },
+      "contextual_precision": {
+        "n": 52,
+        "mean": 0.9463,
+        "min": 0.3333,
+        "passed": 51,
+        "pass_rate": 0.9808,
+        "threshold": 0.5,
+        "failures": [
+          {
+            "id": "g074",
+            "q": "acme custmers count",
+            "score": 0.3333,
+            "threshold": 0.5,
+            "reason": "Deterministic judge: token-overlap and numeric-verbatim support checks over the bound case."
+          }
+        ]
+      },
+      "contextual_recall": {
+        "n": 52,
+        "mean": 1.0,
+        "min": 1.0,
+        "passed": 52,
+        "pass_rate": 1.0,
+        "threshold": 0.9,
+        "failures": []
+      }
+    },
+    "status": "ran"
+  },
+  "promptfoo": {
+    "status": "not_run",
+    "reason": "--skip-promptfoo",
+    "command": "npx promptfoo@0.128.0 eval --no-cache"
+  },
+  "failure_clusters": [],
+  "learning": {
+    "new_candidates": [],
+    "pending_candidates": 0,
+    "new_threshold_proposals": [],
+    "pending_threshold_proposals": 0
+  },
+  "gate": {
+    "pass": true,
+    "parts": {
+      "deterministic": {
+        "pass": true
+      },
+      "deepeval": {
+        "pass": true,
+        "checks": [
+          {
+            "metric": "deepeval:faithfulness:mean",
+            "value": 1.0,
+            "floor": 0.95,
+            "pass": true
+          },
+          {
+            "metric": "deepeval:supported_claims_geval:mean",
+            "value": 1.0,
+            "floor": 0.95,
+            "pass": true
+          },
+          {
+            "metric": "deepeval:answer_relevancy:mean",
+            "value": 0.9776,
+            "floor": 0.9,
+            "pass": true
+          },
+          {
+            "metric": "deepeval:contextual_precision:mean",
+            "value": 0.9463,
+            "floor": 0.85,
+            "pass": true
+          },
+          {
+            "metric": "deepeval:contextual_recall:mean",
+            "value": 1.0,
+            "floor": 0.95,
+            "pass": true
+          }
+        ]
+      },
+      "promptfoo": {
+        "pass": null,
+        "note": "--skip-promptfoo"
+      }
+    }
+  }
+}

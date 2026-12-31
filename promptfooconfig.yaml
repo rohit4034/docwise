@@ -1,0 +1,16 @@
+# Docwise Promptfoo gate — promptfoo 0.128.0 (latest at wiring; pinned
+# in package.json). The provider is Docwise itself (Python call_api),
+# assertions are custom Python: page-exact citation for answerable
+# cases, abstention + no-leak for unanswerable/cross-tenant/injection.
+#
+#   npx promptfoo@0.128.0 eval --no-cache -o evals/reports/promptfoo.json
+#
+# Exit code is non-zero when any assertion fails (CI gate). No API key
+# is needed for this config: provider and assertions are local code.
+description: Docwise golden-set gate (citation-exact + abstention)
+prompts:
+  - "{{question}}"
+providers:
+  - id: file://evals/promptfoo/provider.py
+    label: docwise
+tests: file://evals/promptfoo/tests.yaml

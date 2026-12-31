@@ -1,0 +1,5 @@
+# Eval-harness-only dependencies (not in the production image).
+# Pinned to the latest releases verified at wiring time (2026-12-31);
+# bump deliberately, never downgrade to make a run pass.
+deepeval==4.3.7
+pytest>=8.0

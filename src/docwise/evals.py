@@ -50,7 +50,10 @@ CORPUS = [
     ("tenant-zebra", "Zebra Health — Internal", "other_tenant_secret.md"),
 ]
 
-DATASETS = {"golden_v2": "golden_v2.jsonl", "legacy": "labelled.jsonl"}
+DATASETS = {"golden_v2": "golden_v2.jsonl", "legacy": "labelled.jsonl",
+            # Human-approved cases promoted through the review queue
+            # (docwise.harness); may not exist until first promotion.
+            "promoted": "golden_promoted.jsonl"}
 
 
 def build_demo_store(embedder: str = "hashing") -> Store:

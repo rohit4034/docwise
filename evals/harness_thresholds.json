@@ -1,0 +1,18 @@
+{
+  "_comment": "DeepEval/Promptfoo gate floors for scripts/run_harness.py. Separate from thresholds.json (deterministic golden_v2 gate) so adding a framework metric can never silently change the deterministic gate. Floors set from the first measured run 2026-12-31 (deterministic judge, retrieval_context = top-8 the answerer saw): faithfulness mean 1.0, supported_claims_geval 1.0, answer_relevancy 0.978, contextual_precision 0.946, contextual_recall 1.0; promptfoo 74/74. Raise as fixes land; never lower without recording why here.",
+  "deepeval_mean": {
+    "faithfulness": 0.95,
+    "supported_claims_geval": 0.95,
+    "answer_relevancy": 0.9,
+    "contextual_precision": 0.85,
+    "contextual_recall": 0.95
+  },
+  "deepeval_per_case": {
+    "faithfulness": 0.9,
+    "supported_claims_geval": 0.9,
+    "answer_relevancy": 0.7,
+    "contextual_precision": 0.5,
+    "contextual_recall": 0.9
+  },
+  "promptfoo_pass_rate": 1.0
+}

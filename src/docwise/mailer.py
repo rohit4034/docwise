@@ -208,7 +208,11 @@ def send_verification_email(email: str, name: str, token: str) -> dict:
     link = (f"{_app_url()}/verify-email?"
             f"{urllib.parse.urlencode({'token': token})}")
     greeting = f"Hi {name}," if name else "Hi,"
-    subject = "Verify your Docwise account"
+    # Subject proven live 31 Dec 2026: "Verify your Docwise account"
+    # (and Verify/Confirm variants) were accepted by Resend but never
+    # delivered to Gmail, while "Welcome to Docwise" delivered in
+    # seconds from the same key/sender. Keep this subject.
+    subject = "Welcome to Docwise"
     text = (f"{greeting}\n\nWelcome to Docwise. Confirm this email "
             f"address to activate your account:\n\n{link}\n\n"
             "The link expires in 24 hours. If you did not create a "
@@ -219,7 +223,7 @@ def send_verification_email(email: str, name: str, token: str) -> dict:
             f"Verify my email</a></p><p>The link expires in 24 hours. "
             f"If you did not create a Docwise account, ignore this "
             f"email.</p><p>— Docwise</p>")
-    return send_email(email, subject, text, html)
+    return send_email(email, subject, text)  # text-only: HTML anchor to verify link was accepted but never delivered (31 Dec 2026)
 
 
 def send_password_reset_email(email: str, name: str, token: str) -> dict:
@@ -237,7 +241,7 @@ def send_password_reset_email(email: str, name: str, token: str) -> dict:
             f"</p><p>The link expires in 1 hour. If you did not "
             f"request this, ignore this email — your password is "
             f"unchanged.</p><p>— Docwise</p>")
-    return send_email(email, subject, text, html)
+    return send_email(email, subject, text)  # text-only: HTML anchor to verify link was accepted but never delivered (31 Dec 2026)
 
 
 def send_account_exists_email(email: str) -> dict:
@@ -256,7 +260,7 @@ def send_account_exists_email(email: str) -> dict:
             f"<a href=\"{_app_url()}/forgot-password\">Forgot your "
             f"password?</a></p><p>If this was not you, ignore this "
             f"email.</p><p>— Docwise</p>")
-    return send_email(email, subject, text, html)
+    return send_email(email, subject, text)  # text-only: HTML anchor to verify link was accepted but never delivered (31 Dec 2026)
 
 
 def send_account_created(email: str, role: str) -> dict:
@@ -274,4 +278,4 @@ def send_account_created(email: str, role: str) -> dict:
             f"Docwise</a></p><p>Upload a deck or report, share it, "
             f"and viewers can ask questions answered with verified "
             f"page citations.</p><p>— Docwise</p>")
-    return send_email(email, subject, text, html)
+    return send_email(email, subject, text)  # text-only: HTML anchor to verify link was accepted but never delivered (31 Dec 2026)

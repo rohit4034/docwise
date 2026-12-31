@@ -1,0 +1,13 @@
+{
+  "name": "docwise-evals",
+  "private": true,
+  "description": "Docwise eval harness tooling (Promptfoo gate + red-team). The product itself is Python/Laravel; this package exists only to pin the eval runner.",
+  "scripts": {
+    "eval:promptfoo": "promptfoo eval --no-cache -o evals/reports/promptfoo.json",
+    "eval:redteam:generate": "promptfoo redteam generate -c promptfooconfig.redteam.yaml -o evals/promptfoo/redteam.yaml",
+    "eval:redteam": "promptfoo redteam eval -c evals/promptfoo/redteam.yaml --no-cache"
+  },
+  "devDependencies": {
+    "promptfoo": "0.128.0"
+  }
+}

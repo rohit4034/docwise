@@ -1,0 +1,2 @@
+{"id": "real-example-1", "category": "real_doc", "q": "What was Alphabet total revenue in 2024?", "expect": "<exact string as printed on the cited page>", "doc": "Alphabet 2024 Annual Report", "page": 42, "doc_file": "samples/alphabet_2024_annual_report.pdf", "human_label": "correct"}
+{"id": "real-example-2", "category": "real_doc", "q": "What was Alphabet revenue in 2030?", "expect": null, "doc": null, "page": null, "human_label": "abstain"}
