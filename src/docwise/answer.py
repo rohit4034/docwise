@@ -156,9 +156,22 @@ def _token_matches(qtok: str, sentence_stems: Set[str]) -> bool:
     return False
 
 
+_FILE_EXTENSIONS = {"pdf", "docx", "doc", "pptx", "ppt", "xlsx",
+                    "xls", "csv", "txt", "md"}
+
+
 def _title_entities(title: str) -> Set[str]:
-    return {t for t in tokens(title)
+    # Uploaded documents are titled by filename
+    # ("alphabet-2024-annual-report.pdf"), and tokens() keeps hyphens
+    # inside a token, so the entity would be the whole hyphenated
+    # string and the entity guard would reject every table row in
+    # Alphabet's own report (live abstain, 31 Dec 2026; the local
+    # proof used the spaced title "Alphabet Inc. 2024 Annual
+    # Report", which hid this). Split filename separators first.
+    spaced = re.sub(r"[-_./\\]+", " ", title or "")
+    return {t for t in tokens(spaced)
             if len(t) >= 3 and t not in _GENERIC_TITLE
+            and t not in _FILE_EXTENSIONS
             and not t.isdigit()}
 
 

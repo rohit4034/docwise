@@ -14,7 +14,7 @@ import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
-from docwise.answer import ask
+from docwise.answer import _title_entities, ask
 from docwise.core import Store, chunk_document, tokens
 
 PAGES = [
@@ -128,6 +128,42 @@ class TestTableRowAnswers(unittest.TestCase):
         r = ask(self.store, "t", "What was Zentara's net income in 2023?")
         self.assertFalse(r["abstained"], r)
         self.assertIn("2023 $ 31,200", r["answer"])
+
+
+class TestFilenameTitle(unittest.TestCase):
+    """Live uploads are titled by filename. Hyphenated filenames
+    tokenised as one token, so the entity guard rejected the
+    company's own table rows and live net-income/EPS questions
+    abstained while the spaced-title local proof passed."""
+
+    def setUp(self):
+        self.store = Store()
+        self.store.ingest("t", "zentara-2024-annual-report.pdf",
+                          pages=PAGES)
+
+    def test_title_entities_split_filename(self):
+        self.assertEqual(
+            _title_entities("alphabet-2024-annual-report.pdf"),
+            {"alphabet"})
+        self.assertEqual(
+            _title_entities("Zentara_Systems_2024_Report.docx"),
+            {"zentara", "system"})
+
+    def test_net_income_answers_with_filename_title(self):
+        r = ask(self.store, "t",
+                "What was Zentara's net income in 2024?")
+        self.assertFalse(r["abstained"], r)
+        self.assertIn("44,750", r["answer"])
+
+    def test_diluted_eps_answers_with_filename_title(self):
+        r = ask(self.store, "t",
+                "What was Zentara's diluted EPS in 2024?")
+        self.assertFalse(r["abstained"], r)
+        self.assertIn("2.65", r["answer"])
+
+    def test_wrong_entity_still_abstains_with_filename_title(self):
+        r = ask(self.store, "t", "What was Globex net income in 2024?")
+        self.assertTrue(r["abstained"], r)
 
 
 class TestGuardsStillHold(unittest.TestCase):
